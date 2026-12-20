@@ -14,7 +14,7 @@ npm pack ../../../core ../.. --silent --pack-destination "$app"
 cp clients.ts "$app/"
 cd "$app"
 echo '{"private":true,"type":"module"}' > package.json
-npm install --no-audit --no-fund ./*.tgz typescript@5.9.3 @types/node@22.20.8 \
+npm install --ignore-scripts --no-audit --no-fund ./*.tgz typescript@5.9.3 @types/node@22.20.8 \
   @cloudflare/workers-types@4.20260702.1 better-sqlite3@13.2.0 @types/better-sqlite3@9.6.0 \
   @libsql/client@0.18.0 pg@8.23.1 @types/pg@8.23.1 postgres@3.4.11
 node_modules/.bin/tsc --strict --module NodeNext --target ES2022 clients.ts
