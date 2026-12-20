@@ -1,0 +1,14 @@
+{
+  "name": "passgrant-verification",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "tsc6 --ignoreConfig --strict --noEmit --target esnext --skipLibCheck *.tla.ts && node check.ts"
+  },
+  "devDependencies": {
+    "tla": "0.0.23"
+  },
+  "engines": {
+    "node": "26.x"
+  }
+}
