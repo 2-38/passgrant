@@ -1,0 +1,44 @@
+[package]
+name = "passgrant-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Standalone workspace so `cargo test --workspace` / `cargo clippy --workspace`
+# at repository root remain on stable Rust without requiring nightly libFuzzer.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+passgrant-core = { path = "../crates/passgrant-core" }
+
+[[bin]]
+name = "fuzz_jcs"
+path = "fuzz_targets/fuzz_jcs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_webauthn_verify"
+path = "fuzz_targets/fuzz_webauthn_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_mandate_chain"
+path = "fuzz_targets/fuzz_mandate_chain.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_dpop_and_prf"
+path = "fuzz_targets/fuzz_dpop_and_prf.rs"
+test = false
+doc = false
+bench = false

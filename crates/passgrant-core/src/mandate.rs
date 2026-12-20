@@ -120,7 +120,9 @@ pub fn issue_sub_mandate(params: IssueSubMandateParams<'_>) -> Result<SubMandate
         mandate_id: params.mandate_id.unwrap_or_else(|| random_id("sub", 16)),
         root_mandate_id: parent_payload.root_mandate_id().to_string(),
         parent_mandate_id: parent_payload.mandate_id().to_string(),
-        depth: parent_payload.depth() + 1,
+        depth: parent_payload.depth().checked_add(1).ok_or_else(|| {
+            PassgrantError::forbidden("max_depth_exceeded", "Mandate depth overflow")
+        })?,
         subject: parent_payload.subject().to_string(),
         rp_id: parent_payload.rp_id().to_string(),
         agent_jkt: child_jkt,
@@ -184,7 +186,13 @@ pub fn assert_monotonic_attenuation(
             "Sub-Mandate rpId mismatch",
         ));
     }
-    if child.depth != parent.depth() + 1 {
+    let Some(expected_depth) = parent.depth().checked_add(1) else {
+        return Err(PassgrantError::forbidden(
+            "invalid_depth",
+            "Parent mandate depth overflow",
+        ));
+    };
+    if child.depth != expected_depth {
         return Err(PassgrantError::forbidden(
             "invalid_depth",
             "Sub-Mandate depth must equal parent.depth + 1",
@@ -250,6 +258,14 @@ pub fn assert_constraints_attenuated(
     parent: &MandateConstraints,
     child: &MandateConstraints,
 ) -> Result<()> {
+    if let Some(c_max) = child.max_amount {
+        if !c_max.is_finite() || c_max < 0.0 {
+            return Err(PassgrantError::forbidden(
+                "constraint_escalation",
+                "Sub-Mandate maxAmount must be finite and non-negative",
+            ));
+        }
+    }
     if let Some(p_max) = parent.max_amount {
         match child.max_amount {
             Some(c_max) if c_max.is_finite() && c_max >= 0.0 && c_max <= p_max => {}
@@ -421,7 +437,7 @@ pub fn verify_mandate_chain<C: CredentialStore, R: RevocationStore>(
             "Root Mandate has expired (no auto-renewal)",
         ));
     }
-    if root.payload.issued_at > params.now + 60 {
+    if root.payload.issued_at > params.now.saturating_add(60) {
         return Err(PassgrantError::unauthorized(
             "mandate_not_yet_valid",
             "Root Mandate issuedAt is in the future",
@@ -548,7 +564,7 @@ pub fn verify_sub_mandate_hops<R: RevocationStore>(
                 format!("Sub-Mandate '{}' has expired", child.payload.mandate_id),
             ));
         }
-        if child.payload.issued_at > now + 60 {
+        if child.payload.issued_at > now.saturating_add(60) {
             return Err(PassgrantError::unauthorized(
                 "mandate_not_yet_valid",
                 format!("Sub-Mandate '{}' not yet valid", child.payload.mandate_id),

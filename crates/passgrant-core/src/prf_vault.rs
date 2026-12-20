@@ -2,9 +2,9 @@ use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use hkdf::Hkdf;
 use p256::ecdh::diffie_hellman;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::{PublicKey as P256PublicKey, SecretKey as P256SecretKey};
-use rand_core::OsRng;
+use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -62,13 +62,13 @@ impl std::fmt::Debug for EcdhKeyPair {
 
 impl EcdhKeyPair {
     pub fn generate() -> Result<Self> {
-        let secret = P256SecretKey::random(&mut OsRng);
-        let raw_bytes = Zeroizing::new(secret.to_bytes());
-        let mut arr = [0u8; 32];
-        arr.copy_from_slice(&raw_bytes);
-        let pair = Self::from_secret_bytes(&arr);
-        arr.zeroize();
-        pair
+        let mut arr = Zeroizing::new([0u8; 32]);
+        loop {
+            OsRng.fill_bytes(&mut *arr);
+            if let Ok(pair) = Self::from_secret_bytes(&arr) {
+                return Ok(pair);
+            }
+        }
     }
 
     pub fn from_secret_bytes(secret_bytes: &[u8; 32]) -> Result<Self> {
@@ -76,7 +76,7 @@ impl EcdhKeyPair {
             PassgrantError::bad_request("invalid_ecdh_key", format!("Invalid P-256 scalar: {e}"))
         })?;
         let public = secret.public_key();
-        let encoded = public.to_encoded_point(false);
+        let encoded = public.to_sec1_point(false);
         let x = encoded.x().ok_or_else(|| {
             PassgrantError::bad_request("invalid_ecdh_key", "Missing P-256 X coordinate")
         })?;

@@ -118,13 +118,13 @@ pub fn verify_dpop_proof<J: JtiStore>(params: VerifyDpopParams<'_, J>) -> Result
             "DPoP bodyHash does not match request body",
         ));
     }
-    if payload.iat > params.now + params.clock_skew_seconds {
+    if payload.iat > params.now.saturating_add(params.clock_skew_seconds) {
         return Err(PassgrantError::unauthorized(
             "dpop_future_iat",
             "DPoP iat is too far in the future",
         ));
     }
-    if params.now - payload.iat > params.max_age_seconds {
+    if params.now.saturating_sub(payload.iat) > params.max_age_seconds {
         return Err(PassgrantError::unauthorized(
             "dpop_expired",
             "DPoP proof has expired",
@@ -143,7 +143,10 @@ pub fn verify_dpop_proof<J: JtiStore>(params: VerifyDpopParams<'_, J>) -> Result
     }
 
     let jti_key = format!("{}:{}", params.agent_jkt, payload.jti);
-    let expires_at = payload.iat + params.max_age_seconds + params.clock_skew_seconds;
+    let expires_at = payload
+        .iat
+        .saturating_add(params.max_age_seconds)
+        .saturating_add(params.clock_skew_seconds);
     if !params
         .jti_store
         .consume_jti(&jti_key, expires_at, params.now)

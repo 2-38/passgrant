@@ -103,10 +103,14 @@ enum PrivateKeyMaterial {
 }
 
 /// Agent signing keypair holding secret key bytes in zeroized memory.
+#[derive(ZeroizeOnDrop)]
 pub struct AgentKeyPair {
+    #[zeroize(skip)]
     algorithm: AgentKeyAlgorithm,
     secret: PrivateKeyMaterial,
+    #[zeroize(skip)]
     public_jwk: PublicJwk,
+    #[zeroize(skip)]
     jkt: String,
 }
 
@@ -129,13 +133,13 @@ impl AgentKeyPair {
                 Self::from_ed25519_seed(&seed)
             }
             AgentKeyAlgorithm::ES256 => {
-                let signing_key = P256SigningKey::random(&mut OsRng);
-                let scalar_bytes = Zeroizing::new(signing_key.to_bytes());
-                let mut raw = [0u8; 32];
-                raw.copy_from_slice(&scalar_bytes);
-                let result = Self::from_p256_secret_bytes(&raw);
-                raw.zeroize();
-                result
+                let mut raw = Zeroizing::new([0u8; 32]);
+                loop {
+                    OsRng.fill_bytes(&mut *raw);
+                    if let Ok(pair) = Self::from_p256_secret_bytes(&raw) {
+                        return Ok(pair);
+                    }
+                }
             }
         }
     }
@@ -167,7 +171,7 @@ impl AgentKeyPair {
             )
         })?;
         let verifying_key = signing_key.verifying_key();
-        let encoded = verifying_key.to_encoded_point(false);
+        let encoded = verifying_key.to_sec1_point(false);
         let x = encoded.x().ok_or_else(|| {
             PassgrantError::bad_request("invalid_p256_key", "Missing P-256 X coordinate")
         })?;

@@ -11,6 +11,8 @@ pub mod base64url;
 pub mod crypto;
 pub mod dpop;
 pub mod error;
+#[doc(hidden)]
+pub mod fuzz_harness;
 pub mod jcs;
 pub mod mandate;
 pub mod prf_vault;
@@ -48,8 +50,16 @@ pub use prf_vault::{
     PrfWrappedBlob, ECDH_PAIRING_INFO_PREFIX, PRF_VAULT_INFO_PREFIX,
 };
 pub use provenance::{
-    generate_release_manifest, validate_manifest_structure, verify_manifest_assets,
-    ManifestFileInput, ProvenanceAssetEntry, ProvenanceVerificationResult, ReleaseBuildManifest,
+    compute_manifest_digest, create_signed_attestation_bundle, dsse_pre_auth_encoding,
+    generate_release_manifest, manifest_signing_input, sign_release_manifest,
+    validate_manifest_structure, verify_github_attestation_bundle, verify_manifest_assets,
+    verify_signed_release_manifest, DsseEnvelope, DsseSignatureEntry, InTotoStatement,
+    InTotoSubject, InTotoSubjectDigest, ManifestFileInput, ManifestSignature, PinnedPublicKey,
+    ProvenanceAssetEntry, ProvenanceVerificationResult, ReleaseBuildManifest,
+    SignedManifestVerificationResult, SignedReleaseManifest, SigstoreAttestationBundle,
+    VerifiedAttestationResult, VerifyGitHubAttestationParams, VerifySignedManifestParams,
+    DOMAIN_MANIFEST_V1, IN_TOTO_PAYLOAD_TYPE, IN_TOTO_STATEMENT_V1_TYPE,
+    SIGSTORE_BUNDLE_MEDIA_TYPE_V03, SLSA_PROVENANCE_V1_PREDICATE_TYPE,
 };
 pub use stepup::{
     create_step_up_approval, decide_step_up_approval, verify_and_consume_approval_proof,

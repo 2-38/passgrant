@@ -1,25 +1,29 @@
 #![forbid(unsafe_code)]
 
+mod key_storage;
+
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use key_storage::{write_secret_file, KeyManager, KeyStorageMode};
 use passgrant_core::{
     base64url_decode, compute_action_digest, compute_body_hash, compute_jwk_thumbprint,
     create_dpop_proof, derive_verification_code, encode_mandate_chain_header, issue_sub_mandate,
-    random_id, unwrap_secret_from_ecdh_envelope, unwrap_secret_with_prf,
+    random_id, sha256_hex, unwrap_secret_from_ecdh_envelope, unwrap_secret_with_prf,
     verify_conformance_vectors_str, verify_dpop_proof, verify_dpop_signature_only,
-    verify_mandate_chain, verify_manifest_assets, verify_sub_mandate_hops,
-    wrap_secret_for_ecdh_recipient, wrap_secret_with_prf, ActionDigestInput, ActionSummary,
-    AgentKeyAlgorithm, AgentKeyPair, ApprovalRequiredPayload, CreateDpopParams, CredentialStore,
-    EcdhKeyPair, EcdhWrappedEnvelope, IssueSubMandateParams, MandateChain, MandateConstraints,
-    MandateEnvelope, MemoryStore, PassgrantError, PrfWrappedBlob, PrivateJwk, PublicJwk,
-    ReleaseBuildManifest, RevocationStore, StoredCredential, VerifyDpopParams,
-    VerifyMandateChainParams, DEFAULT_DPOP_CLOCK_SKEW_SECONDS, DEFAULT_DPOP_MAX_AGE_SECONDS,
+    verify_github_attestation_bundle, verify_mandate_chain, verify_manifest_assets,
+    verify_signed_release_manifest, verify_sub_mandate_hops, wrap_secret_for_ecdh_recipient,
+    wrap_secret_with_prf, ActionDigestInput, ActionSummary, AgentKeyAlgorithm, AgentKeyPair,
+    ApprovalRequiredPayload, CreateDpopParams, CredentialStore, EcdhKeyPair, EcdhWrappedEnvelope,
+    IssueSubMandateParams, MandateChain, MandateConstraints, MandateEnvelope, MemoryStore,
+    PassgrantError, PinnedPublicKey, PrfWrappedBlob, PublicJwk, ReleaseBuildManifest,
+    RevocationStore, SignedReleaseManifest, SigstoreAttestationBundle, StoredCredential,
+    VerifyDpopParams, VerifyGitHubAttestationParams, VerifyMandateChainParams,
+    VerifySignedManifestParams, DEFAULT_DPOP_CLOCK_SKEW_SECONDS, DEFAULT_DPOP_MAX_AGE_SECONDS,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -47,31 +51,40 @@ enum KeyAlgArg {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Generate a new keypair; writes private key with 0600 permissions and prints only the JWK Thumbprint
+    /// Generate a new keypair; stores private key in OS keychain or 0600 file and prints only the JWK Thumbprint
     Keygen {
         /// Key algorithm: ed25519 (default), es256, or ecdh-p256
         #[arg(long, value_enum, default_value_t = KeyAlgArg::Ed25519)]
         alg: KeyAlgArg,
-        /// Output path for the private JWK JSON (written with 0600 permissions on Unix)
-        #[arg(long, short = 'o', default_value = "passgrant-agent.jwk")]
-        out: PathBuf,
+        /// Private key storage backend: auto (keychain with 0600 fallback), keychain (fail-closed), or file (0600)
+        #[arg(long, value_enum, default_value_t = KeyStorageMode::Auto)]
+        key_storage: KeyStorageMode,
+        /// Output file path or keychain reference ('keychain:<service>/<account>')
+        #[arg(long, short = 'o')]
+        out: Option<String>,
         /// Optional output path for the public JWK JSON (or raw P-256 JSON for ecdh-p256)
         #[arg(long)]
         public_out: Option<PathBuf>,
-        /// Overwrite existing output file
+        /// Overwrite existing output file or keychain item
         #[arg(long)]
         force: bool,
     },
-    /// Compute RFC 7638 SHA-256 JWK Thumbprint (jkt) from a public or private JWK file
+    /// Compute RFC 7638 SHA-256 JWK Thumbprint (jkt) from a JWK file or keychain reference
     Jkt {
-        /// Path to public or private JWK JSON file
-        jwk_path: PathBuf,
+        /// Path to public/private JWK JSON file, or 'keychain:<service>/<account>'
+        jwk_path: String,
+        /// Key storage mode when resolving the reference (auto, keychain, or file)
+        #[arg(long, value_enum, default_value_t = KeyStorageMode::Auto)]
+        key_storage: KeyStorageMode,
     },
     /// Issue an offline attenuated Sub-Mandate signed by the parent agent key
     Attenuate {
-        /// Parent agent private JWK JSON file
+        /// Parent agent private JWK file path or 'keychain:<service>/<account>'
         #[arg(long)]
-        parent_key: PathBuf,
+        parent_key: String,
+        /// Key storage mode when loading --parent-key (auto, keychain, or file)
+        #[arg(long, value_enum, default_value_t = KeyStorageMode::Auto)]
+        key_storage: KeyStorageMode,
         /// Parent MandateChain JSON file
         #[arg(long)]
         chain: PathBuf,
@@ -105,9 +118,12 @@ enum Commands {
     },
     /// Create a sender-constrained DPoP proof
     DpopSign {
-        /// Agent private JWK JSON file
+        /// Agent private JWK file path or 'keychain:<service>/<account>'
         #[arg(long)]
-        key: PathBuf,
+        key: String,
+        /// Key storage mode when loading --key (auto, keychain, or file)
+        #[arg(long, value_enum, default_value_t = KeyStorageMode::Auto)]
+        key_storage: KeyStorageMode,
         /// HTTP method (e.g. GET, POST)
         #[arg(long, default_value = "GET")]
         method: String,
@@ -258,9 +274,12 @@ enum Commands {
         /// Hex-encoded WebAuthn PRF output
         #[arg(long)]
         prf_hex: Option<String>,
-        /// Recipient P-256 private JWK JSON file (enables ECDH-P256 mode)
+        /// Recipient P-256 private JWK file path or 'keychain:<service>/<account>' (enables ECDH-P256 mode)
         #[arg(long)]
-        recipient_key: Option<PathBuf>,
+        recipient_key: Option<String>,
+        /// Key storage mode when loading --recipient-key (auto, keychain, or file)
+        #[arg(long, value_enum, default_value_t = KeyStorageMode::Auto)]
+        key_storage: KeyStorageMode,
         /// Expected AAD context label (fails closed on mismatch)
         #[arg(long)]
         expected_context: Option<String>,
@@ -272,9 +291,12 @@ enum Commands {
     Request {
         /// Target URL
         url: String,
-        /// Leaf agent private JWK JSON file
+        /// Leaf agent private JWK file path or 'keychain:<service>/<account>'
         #[arg(long)]
-        key: PathBuf,
+        key: String,
+        /// Key storage mode when loading --key (auto, keychain, or file)
+        #[arg(long, value_enum, default_value_t = KeyStorageMode::Auto)]
+        key_storage: KeyStorageMode,
         /// MandateChain JSON file
         #[arg(long)]
         chain: PathBuf,
@@ -303,9 +325,9 @@ enum Commands {
         #[arg(long, default_value_t = 300)]
         timeout_secs: u64,
     },
-    /// Fail-Closed verification of a ReleaseBuildManifest against a live HTTPS origin or local directory
+    /// Fail-Closed verification of a ReleaseBuildManifest (or SignedReleaseManifest + DSSE attestation) against a live HTTPS origin or local directory
     VerifyManifest {
-        /// Path to passgrant-manifest.json
+        /// Path to passgrant-manifest.json (either plain ReleaseBuildManifest or SignedReleaseManifest)
         #[arg(long)]
         manifest: PathBuf,
         /// Live deployment origin (HTTPS required unless --allow-http-localhost is set)
@@ -317,6 +339,21 @@ enum Commands {
         /// Allow http://localhost or http://127.0.0.1 for local testing
         #[arg(long)]
         allow_http_localhost: bool,
+        /// Pinned public JWK JSON file(s) for offline cryptographic signature / DSSE attestation verification (repeatable)
+        #[arg(long = "pinned-key")]
+        pinned_keys: Vec<PathBuf>,
+        /// Optional Sigstore / GitHub Artifact Attestation DSSE bundle JSON covering the manifest file
+        #[arg(long)]
+        attestation: Option<PathBuf>,
+        /// Expected GitHub repository ('owner/repo') enforced fail-closed
+        #[arg(long)]
+        expected_repo: Option<String>,
+        /// Expected GitHub Actions workflow path (e.g. '.github/workflows/release.yml') for attestation verification
+        #[arg(long)]
+        expected_workflow: Option<String>,
+        /// Expected Git ref (e.g. 'refs/tags/v0.1.0') for attestation verification
+        #[arg(long)]
+        expected_ref: Option<String>,
     },
 }
 
@@ -327,62 +364,11 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
-fn write_secret_file(path: &Path, bytes: &[u8], force: bool) -> Result<(), String> {
-    if path.exists() && !force {
-        return Err(format!(
-            "Refusing to overwrite existing file '{}' (pass --force to overwrite)",
-            path.display()
-        ));
-    }
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create parent directory: {e}"))?;
-        }
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(|e| format!("Failed to open '{}': {e}", path.display()))?;
-        file.write_all(bytes)
-            .map_err(|e| format!("Failed to write '{}': {e}", path.display()))?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("Failed to chmod 0600 '{}': {e}", path.display()))?;
-    }
-
-    #[cfg(not(unix))]
-    {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(path)
-            .map_err(|e| format!("Failed to open '{}': {e}", path.display()))?;
-        file.write_all(bytes)
-            .map_err(|e| format!("Failed to write '{}': {e}", path.display()))?;
-    }
-
-    Ok(())
-}
-
-fn read_private_jwk(path: &Path) -> Result<PrivateJwk, String> {
+fn read_public_jwk(path: &Path) -> Result<PublicJwk, String> {
     let raw = Zeroizing::new(
         fs::read_to_string(path)
             .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?,
     );
-    serde_json::from_str(&raw).map_err(|e| format!("Invalid private JWK JSON: {e}"))
-}
-
-fn read_public_jwk(path: &Path) -> Result<PublicJwk, String> {
-    let raw = fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
     serde_json::from_str(&raw).map_err(|e| format!("Invalid public JWK JSON: {e}"))
 }
 
@@ -482,9 +468,14 @@ fn send_signed_http(
 }
 
 fn run(cli: Cli) -> Result<(), String> {
+    run_with_key_manager(cli, &KeyManager::system_default())
+}
+
+fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String> {
     match cli.command {
         Commands::Keygen {
             alg,
+            key_storage,
             out,
             public_out,
             force,
@@ -497,11 +488,12 @@ fn run(cli: Cli) -> Result<(), String> {
                 };
                 let pair = AgentKeyPair::generate(key_alg).map_err(|e| e.to_string())?;
                 let priv_jwk = pair.to_private_jwk();
-                let priv_json = Zeroizing::new(
-                    serde_json::to_string_pretty(&priv_jwk)
-                        .map_err(|e| format!("Serialize error: {e}"))?,
+                let outcome =
+                    key_manager.store_private_jwk(key_storage, out.as_deref(), &priv_jwk, force)?;
+                eprintln!(
+                    "[passgrant] key storage: {} -> {}",
+                    outcome.mode_label, outcome.location
                 );
-                write_secret_file(&out, priv_json.as_bytes(), force)?;
 
                 if let Some(pub_path) = public_out {
                     let pub_json = serde_json::to_string_pretty(pair.public_jwk())
@@ -516,11 +508,12 @@ fn run(cli: Cli) -> Result<(), String> {
             KeyAlgArg::EcdhP256 => {
                 let pair = EcdhKeyPair::generate().map_err(|e| e.to_string())?;
                 let priv_jwk = pair.to_private_jwk();
-                let priv_json = Zeroizing::new(
-                    serde_json::to_string_pretty(&priv_jwk)
-                        .map_err(|e| format!("Serialize error: {e}"))?,
+                let outcome =
+                    key_manager.store_private_jwk(key_storage, out.as_deref(), &priv_jwk, force)?;
+                eprintln!(
+                    "[passgrant] key storage: {} -> {}",
+                    outcome.mode_label, outcome.location
                 );
-                write_secret_file(&out, priv_json.as_bytes(), force)?;
                 let pub_jwk = priv_jwk.to_public_jwk();
                 let jkt = compute_jwk_thumbprint(&pub_jwk).map_err(|e| e.to_string())?;
                 if let Some(pub_path) = public_out {
@@ -538,8 +531,11 @@ fn run(cli: Cli) -> Result<(), String> {
             }
         },
 
-        Commands::Jkt { jwk_path } => {
-            let pub_jwk = read_public_jwk(&jwk_path)?;
+        Commands::Jkt {
+            jwk_path,
+            key_storage,
+        } => {
+            let pub_jwk = key_manager.load_public_jwk(key_storage, &jwk_path)?;
             let jkt = compute_jwk_thumbprint(&pub_jwk).map_err(|e| e.to_string())?;
             println!("{jkt}");
             Ok(())
@@ -547,6 +543,7 @@ fn run(cli: Cli) -> Result<(), String> {
 
         Commands::Attenuate {
             parent_key,
+            key_storage,
             chain,
             child_public_jwk,
             scopes,
@@ -558,7 +555,7 @@ fn run(cli: Cli) -> Result<(), String> {
             expires_at,
             out,
         } => {
-            let priv_jwk = read_private_jwk(&parent_key)?;
+            let priv_jwk = key_manager.load_private_jwk(key_storage, &parent_key)?;
             let parent_pair =
                 AgentKeyPair::from_private_jwk(&priv_jwk).map_err(|e| e.to_string())?;
             let chain_raw = fs::read_to_string(&chain)
@@ -614,6 +611,7 @@ fn run(cli: Cli) -> Result<(), String> {
 
         Commands::DpopSign {
             key,
+            key_storage,
             method,
             url,
             body,
@@ -622,7 +620,7 @@ fn run(cli: Cli) -> Result<(), String> {
             jti,
             json: as_json,
         } => {
-            let priv_jwk = read_private_jwk(&key)?;
+            let priv_jwk = key_manager.load_private_jwk(key_storage, &key)?;
             let pair = AgentKeyPair::from_private_jwk(&priv_jwk).map_err(|e| e.to_string())?;
             let body_bytes = read_body_opt(body, body_file)?;
             let (proof, payload) = create_dpop_proof(CreateDpopParams {
@@ -923,13 +921,14 @@ fn run(cli: Cli) -> Result<(), String> {
             prf_b64url,
             prf_hex,
             recipient_key,
+            key_storage,
             expected_context,
             out,
         } => {
             let raw = fs::read_to_string(&blob)
                 .map_err(|e| format!("Failed to read '{}': {e}", blob.display()))?;
-            let plaintext = if let Some(key_path) = recipient_key {
-                let priv_jwk = read_private_jwk(&key_path)?;
+            let plaintext = if let Some(key_ref) = recipient_key {
+                let priv_jwk = key_manager.load_private_jwk(key_storage, &key_ref)?;
                 let ecdh = EcdhKeyPair::from_private_jwk(&priv_jwk).map_err(|e| e.to_string())?;
                 let env: EcdhWrappedEnvelope = serde_json::from_str(&raw)
                     .map_err(|e| format!("Invalid ECDH envelope JSON: {e}"))?;
@@ -956,6 +955,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Commands::Request {
             url,
             key,
+            key_storage,
             chain,
             method,
             headers,
@@ -966,7 +966,7 @@ fn run(cli: Cli) -> Result<(), String> {
             no_wait,
             timeout_secs,
         } => {
-            let priv_jwk = read_private_jwk(&key)?;
+            let priv_jwk = key_manager.load_private_jwk(key_storage, &key)?;
             let pair = AgentKeyPair::from_private_jwk(&priv_jwk).map_err(|e| e.to_string())?;
             let chain_raw = fs::read_to_string(&chain)
                 .map_err(|e| format!("Failed to read '{}': {e}", chain.display()))?;
@@ -1091,11 +1091,85 @@ fn run(cli: Cli) -> Result<(), String> {
             origin,
             dir,
             allow_http_localhost,
+            pinned_keys,
+            attestation,
+            expected_repo,
+            expected_workflow,
+            expected_ref,
         } => {
-            let raw = fs::read_to_string(&manifest)
+            let raw_bytes = fs::read(&manifest)
                 .map_err(|e| format!("Failed to read '{}': {e}", manifest.display()))?;
-            let parsed: ReleaseBuildManifest =
-                serde_json::from_str(&raw).map_err(|e| format!("Invalid manifest JSON: {e}"))?;
+            let raw = std::str::from_utf8(&raw_bytes)
+                .map_err(|_| format!("Manifest '{}' is not valid UTF-8", manifest.display()))?;
+
+            let mut loaded_pins: Vec<PinnedPublicKey> = Vec::with_capacity(pinned_keys.len());
+            for p in &pinned_keys {
+                let pub_jwk = read_public_jwk(p)?;
+                loaded_pins.push(PinnedPublicKey {
+                    key_id: None,
+                    public_key_jwk: pub_jwk,
+                });
+            }
+
+            let raw_val: serde_json::Value =
+                serde_json::from_str(raw).map_err(|e| format!("Invalid manifest JSON: {e}"))?;
+            let is_signed_envelope =
+                raw_val.get("manifest").is_some() && raw_val.get("signature").is_some();
+
+            let parsed: ReleaseBuildManifest = if is_signed_envelope {
+                let signed: SignedReleaseManifest = serde_json::from_value(raw_val)
+                    .map_err(|e| format!("Invalid SignedReleaseManifest JSON: {e}"))?;
+                verify_signed_release_manifest(&VerifySignedManifestParams {
+                    signed: &signed,
+                    pinned_keys: &loaded_pins,
+                    expected_repository: expected_repo.as_deref(),
+                    expected_tag: None,
+                    expected_commit_sha: None,
+                })
+                .map_err(|e| e.to_string())?;
+                signed.manifest
+            } else {
+                let plain: ReleaseBuildManifest = serde_json::from_value(raw_val)
+                    .map_err(|e| format!("Invalid manifest JSON: {e}"))?;
+                if !pinned_keys.is_empty() && attestation.is_none() {
+                    return Err(
+                        "Pinned keys provided, but manifest is unsigned (expected SignedReleaseManifest or --attestation)"
+                            .to_string(),
+                    );
+                }
+                if let Some(ref repo) = expected_repo {
+                    if !plain.repository.eq_ignore_ascii_case(repo) {
+                        return Err(format!(
+                            "Manifest repository '{}' does not match --expected-repo '{repo}'",
+                            plain.repository
+                        ));
+                    }
+                }
+                plain
+            };
+
+            if let Some(att_path) = attestation {
+                let att_raw = fs::read_to_string(&att_path)
+                    .map_err(|e| format!("Failed to read '{}': {e}", att_path.display()))?;
+                let bundle: SigstoreAttestationBundle = serde_json::from_str(&att_raw)
+                    .map_err(|e| format!("Invalid attestation bundle JSON: {e}"))?;
+                let subject_sha256 = sha256_hex(&raw_bytes);
+                let repo = expected_repo
+                    .as_deref()
+                    .unwrap_or(parsed.repository.as_str());
+                verify_github_attestation_bundle(&VerifyGitHubAttestationParams {
+                    bundle: &bundle,
+                    pinned_keys: &loaded_pins,
+                    expected_subject_sha256: &subject_sha256,
+                    expected_subject_name: None,
+                    expected_predicate_type: None,
+                    expected_repository: repo,
+                    expected_workflow_path: expected_workflow.as_deref(),
+                    expected_workflow_ref: expected_ref.as_deref(),
+                    expected_builder_id: None,
+                })
+                .map_err(|e| e.to_string())?;
+            }
 
             let result = match (origin, dir) {
                 (Some(orig), None) => {
@@ -1223,7 +1297,9 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
 
-        let priv_jwk = read_private_jwk(&priv_path).unwrap();
+        let priv_jwk = KeyManager::system_default()
+            .load_private_jwk(KeyStorageMode::File, priv_path.to_str().unwrap())
+            .unwrap();
         let pub_jwk = read_public_jwk(&pub_path).unwrap();
         assert_eq!(
             compute_jwk_thumbprint(&priv_jwk.to_public_jwk()).unwrap(),
@@ -1523,6 +1599,457 @@ mod tests {
         .unwrap();
 
         server_handle.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_keychain_backend_supports_keygen_jkt_attenuate_dpop_sign_and_request() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let dir =
+            std::env::temp_dir().join(format!("passgrant-cli-keychain-{}", random_id("t", 8)));
+        fs::create_dir_all(&dir).unwrap();
+        let fallback_dir = dir.join("fallback");
+        let km = KeyManager::new(
+            Box::new(key_storage::MemoryKeyStorage::new(true)),
+            fallback_dir.clone(),
+        );
+
+        let root_ref = "keychain:passgrant-test/root-agent";
+        let child_ref = "keychain:passgrant-test/child-agent";
+        let root_pub_path = dir.join("root.pub.jwk");
+        let child_pub_path = dir.join("child.pub.jwk");
+
+        // 1. keygen into OS keychain (zero files written to fallback_dir)
+        run_with_key_manager(
+            Cli::parse_from([
+                "passgrant",
+                "keygen",
+                "--alg",
+                "ed25519",
+                "--key-storage",
+                "keychain",
+                "--out",
+                root_ref,
+                "--public-out",
+                root_pub_path.to_str().unwrap(),
+            ]),
+            &km,
+        )
+        .unwrap();
+        run_with_key_manager(
+            Cli::parse_from([
+                "passgrant",
+                "keygen",
+                "--alg",
+                "es256",
+                "--key-storage",
+                "auto",
+                "--out",
+                child_ref,
+                "--public-out",
+                child_pub_path.to_str().unwrap(),
+            ]),
+            &km,
+        )
+        .unwrap();
+        assert!(
+            !fallback_dir.exists(),
+            "OS keychain mode must not write fallback files when keychain is available"
+        );
+
+        // Overwrite without --force must fail closed
+        assert!(run_with_key_manager(
+            Cli::parse_from([
+                "passgrant",
+                "keygen",
+                "--key-storage",
+                "keychain",
+                "--out",
+                root_ref,
+            ]),
+            &km,
+        )
+        .is_err());
+
+        // 2. jkt directly from keychain reference
+        run_with_key_manager(
+            Cli::parse_from(["passgrant", "jkt", root_ref, "--key-storage", "keychain"]),
+            &km,
+        )
+        .unwrap();
+        let root_pub = read_public_jwk(&root_pub_path).unwrap();
+        let root_jkt = compute_jwk_thumbprint(&root_pub).unwrap();
+
+        // 3. attenuate using parent key stored in keychain
+        let now = now_unix();
+        let root_payload =
+            passgrant_core::create_root_mandate_payload(passgrant_core::CreateRootMandateParams {
+                mandate_id: Some("mnd_kc_root".to_string()),
+                subject: "sub_kc".to_string(),
+                rp_id: "localhost".to_string(),
+                agent_jkt: root_jkt,
+                scopes: vec!["deploy:read".to_string(), "repo:read".to_string()],
+                step_up_scopes: vec!["deploy:prod".to_string()],
+                constraints: MandateConstraints::default(),
+                max_depth: 2,
+                issued_at: now - 10,
+                expires_at: now + 3600,
+            })
+            .unwrap();
+        let root_chain = vec![MandateEnvelope::Root(passgrant_core::RootMandateEnvelope {
+            payload: root_payload,
+            agent_public_key: root_pub,
+            proof: passgrant_core::RootMandateProof {
+                proof_type: "webauthn".to_string(),
+                assertion: passgrant_core::WebAuthnAssertionPayload {
+                    credential_id: "c".to_string(),
+                    client_data_json: String::new(),
+                    authenticator_data: String::new(),
+                    signature: String::new(),
+                    user_handle: None,
+                },
+            },
+        })];
+        let root_chain_path = dir.join("root-chain.json");
+        let sub_chain_path = dir.join("sub-chain.json");
+        fs::write(
+            &root_chain_path,
+            serde_json::to_string(&root_chain).unwrap(),
+        )
+        .unwrap();
+
+        let expires_str = (now + 1800).to_string();
+        run_with_key_manager(
+            Cli::parse_from([
+                "passgrant",
+                "attenuate",
+                "--parent-key",
+                root_ref,
+                "--key-storage",
+                "keychain",
+                "--chain",
+                root_chain_path.to_str().unwrap(),
+                "--child-public-jwk",
+                child_pub_path.to_str().unwrap(),
+                "--scope",
+                "deploy:read",
+                "--expires-at",
+                &expires_str,
+                "--out",
+                sub_chain_path.to_str().unwrap(),
+            ]),
+            &km,
+        )
+        .unwrap();
+
+        // Verify attenuated sub-mandate signature cryptographically
+        run_with_key_manager(
+            Cli::parse_from([
+                "passgrant",
+                "verify-chain",
+                "--chain",
+                sub_chain_path.to_str().unwrap(),
+                "--rp-id",
+                "localhost",
+                "--sub-mandates-only",
+            ]),
+            &km,
+        )
+        .unwrap();
+
+        // 4. dpop-sign using child key stored in keychain
+        run_with_key_manager(
+            Cli::parse_from([
+                "passgrant",
+                "dpop-sign",
+                "--key",
+                child_ref,
+                "--key-storage",
+                "keychain",
+                "--method",
+                "POST",
+                "--url",
+                "https://api.example/v1/deploy",
+                "--body",
+                r#"{"ok":true}"#,
+            ]),
+            &km,
+        )
+        .unwrap();
+
+        // 5. request using child key stored in keychain
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap();
+            let req_str = String::from_utf8_lossy(&buf[..n]);
+            assert!(req_str.contains("DPoP:") || req_str.contains("dpop:"));
+            let body = r#"{"ok":true}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+        let target_url = format!("http://{addr}/api/v1/ping");
+        run_with_key_manager(
+            Cli::parse_from([
+                "passgrant",
+                "request",
+                &target_url,
+                "--key",
+                child_ref,
+                "--key-storage",
+                "keychain",
+                "--chain",
+                sub_chain_path.to_str().unwrap(),
+                "--method",
+                "GET",
+            ]),
+            &km,
+        )
+        .unwrap();
+        server_handle.join().unwrap();
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_headless_keychain_fails_closed_while_auto_falls_back_to_0600_file() {
+        let dir =
+            std::env::temp_dir().join(format!("passgrant-cli-headless-{}", random_id("t", 8)));
+        fs::create_dir_all(&dir).unwrap();
+        let fallback_dir = dir.join("fallback-keys");
+        let km = KeyManager::new(
+            Box::new(key_storage::MemoryKeyStorage::new(false)),
+            fallback_dir.clone(),
+        );
+
+        let kc_ref = "keychain:passgrant-headless/agent-1";
+
+        // 1. Explicit --key-storage keychain MUST fail closed and write NO file
+        let err = run_with_key_manager(
+            Cli::parse_from([
+                "passgrant",
+                "keygen",
+                "--key-storage",
+                "keychain",
+                "--out",
+                kc_ref,
+            ]),
+            &km,
+        )
+        .unwrap_err();
+        assert!(err.contains("failing closed"));
+        assert!(
+            !fallback_dir.exists(),
+            "Fail-closed keychain error must NEVER create a plaintext fallback file"
+        );
+
+        // 2. --key-storage auto MUST safely fall back to 0600 file and work across commands
+        run_with_key_manager(
+            Cli::parse_from([
+                "passgrant",
+                "keygen",
+                "--key-storage",
+                "auto",
+                "--out",
+                kc_ref,
+            ]),
+            &km,
+        )
+        .unwrap();
+        let expected_fallback = fallback_dir.join("passgrant-headless").join("agent-1.jwk");
+        assert!(expected_fallback.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&expected_fallback)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Subsequent jkt and dpop-sign resolve the fallback automatically in auto mode
+        run_with_key_manager(
+            Cli::parse_from(["passgrant", "jkt", kc_ref, "--key-storage", "auto"]),
+            &km,
+        )
+        .unwrap();
+        run_with_key_manager(
+            Cli::parse_from([
+                "passgrant",
+                "dpop-sign",
+                "--key",
+                kc_ref,
+                "--key-storage",
+                "auto",
+                "--method",
+                "GET",
+                "--url",
+                "https://api.example/status",
+            ]),
+            &km,
+        )
+        .unwrap();
+
+        // Explicit --key-storage keychain still fails closed on load even when fallback file exists
+        assert!(run_with_key_manager(
+            Cli::parse_from(["passgrant", "jkt", kc_ref, "--key-storage", "keychain"]),
+            &km,
+        )
+        .is_err());
+
+        // Path traversal in keychain URI must be rejected
+        assert!(run_with_key_manager(
+            Cli::parse_from([
+                "passgrant",
+                "keygen",
+                "--key-storage",
+                "auto",
+                "--out",
+                "keychain:../etc/passwd",
+            ]),
+            &km,
+        )
+        .is_err());
+
+        // Corrupted private key file error must NOT leak secret contents
+        let secret_marker = "SUPER_SECRET_D_VALUE_DO_NOT_LEAK_998877";
+        let bad_file = dir.join("corrupted.jwk");
+        fs::write(&bad_file, format!(r#"{{"d":"{secret_marker}", broken"#)).unwrap();
+        let parse_err = km
+            .load_private_jwk(KeyStorageMode::File, bad_file.to_str().unwrap())
+            .unwrap_err();
+        assert!(!parse_err.contains(secret_marker));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_verify_manifest_enforces_pinned_signature_and_dsse_attestation() {
+        let dir =
+            std::env::temp_dir().join(format!("passgrant-cli-signed-m-{}", random_id("t", 8)));
+        fs::create_dir_all(dir.join("site/assets")).unwrap();
+        let js_bytes = b"console.log('signed-release');";
+        fs::write(dir.join("site/assets/app.js"), js_bytes).unwrap();
+
+        let signing_key = AgentKeyPair::generate(AgentKeyAlgorithm::Ed25519).unwrap();
+        let wrong_key = AgentKeyPair::generate(AgentKeyAlgorithm::Ed25519).unwrap();
+        let pub_key_path = dir.join("release-signer.pub.jwk");
+        let wrong_key_path = dir.join("wrong-signer.pub.jwk");
+        fs::write(
+            &pub_key_path,
+            serde_json::to_string_pretty(signing_key.public_jwk()).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            &wrong_key_path,
+            serde_json::to_string_pretty(wrong_key.public_jwk()).unwrap(),
+        )
+        .unwrap();
+
+        let manifest = passgrant_core::generate_release_manifest(
+            "kandotrun/passgrant",
+            "0123456789abcdef0123456789abcdef01234567",
+            "v0.1.0",
+            "2026-12-21T00:00:00Z",
+            &[passgrant_core::ManifestFileInput {
+                path: "/assets/app.js",
+                content: js_bytes,
+                content_type: Some("application/javascript"),
+            }],
+        )
+        .unwrap();
+        let signed = passgrant_core::sign_release_manifest(manifest, &signing_key, None).unwrap();
+        let signed_bytes = serde_json::to_vec_pretty(&signed).unwrap();
+        let signed_path = dir.join("passgrant-manifest.signed.json");
+        fs::write(&signed_path, &signed_bytes).unwrap();
+
+        let statement = passgrant_core::InTotoStatement {
+            statement_type: passgrant_core::IN_TOTO_STATEMENT_V1_TYPE.to_string(),
+            subject: vec![passgrant_core::InTotoSubject {
+                name: "passgrant-manifest.signed.json".to_string(),
+                digest: passgrant_core::InTotoSubjectDigest {
+                    sha256: sha256_hex(&signed_bytes),
+                },
+            }],
+            predicate_type: passgrant_core::SLSA_PROVENANCE_V1_PREDICATE_TYPE.to_string(),
+            predicate: json!({
+                "buildDefinition": {
+                    "externalParameters": {
+                        "workflow": {
+                            "repository": "https://github.com/kandotrun/passgrant",
+                            "ref": "refs/tags/v0.1.0",
+                            "path": ".github/workflows/release.yml"
+                        }
+                    }
+                }
+            }),
+        };
+        let bundle =
+            passgrant_core::create_signed_attestation_bundle(&statement, &signing_key, None)
+                .unwrap();
+        let bundle_path = dir.join("attestation.sigstore.json");
+        fs::write(&bundle_path, serde_json::to_string_pretty(&bundle).unwrap()).unwrap();
+
+        // Clean verification succeeds
+        run(Cli::parse_from([
+            "passgrant",
+            "verify-manifest",
+            "--manifest",
+            signed_path.to_str().unwrap(),
+            "--dir",
+            dir.join("site").to_str().unwrap(),
+            "--pinned-key",
+            pub_key_path.to_str().unwrap(),
+            "--attestation",
+            bundle_path.to_str().unwrap(),
+            "--expected-repo",
+            "kandotrun/passgrant",
+            "--expected-workflow",
+            ".github/workflows/release.yml",
+            "--expected-ref",
+            "refs/tags/v0.1.0",
+        ]))
+        .unwrap();
+
+        // Unknown pinned key fails closed
+        assert!(run(Cli::parse_from([
+            "passgrant",
+            "verify-manifest",
+            "--manifest",
+            signed_path.to_str().unwrap(),
+            "--dir",
+            dir.join("site").to_str().unwrap(),
+            "--pinned-key",
+            wrong_key_path.to_str().unwrap(),
+        ]))
+        .is_err());
+
+        // Wrong expected repository fails closed
+        assert!(run(Cli::parse_from([
+            "passgrant",
+            "verify-manifest",
+            "--manifest",
+            signed_path.to_str().unwrap(),
+            "--dir",
+            dir.join("site").to_str().unwrap(),
+            "--pinned-key",
+            pub_key_path.to_str().unwrap(),
+            "--attestation",
+            bundle_path.to_str().unwrap(),
+            "--expected-repo",
+            "attacker/passgrant",
+        ]))
+        .is_err());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
