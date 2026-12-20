@@ -14,6 +14,9 @@
 | `@passgrant/adapters/hono` | Hono | `passgrantHono`, `mountPassgrantHonoRoutes`, `getPassgrantContext` |
 | `@passgrant/adapters/next` | Next.js App Router | `withPassgrant`, `createPassgrantNextHandlers` |
 | `@passgrant/adapters/workers` | Cloudflare Workers / Fetch | `createWorkersPassgrantHandler` |
+| `@passgrant/adapters/node` | Node.js HTTP | `verifyPassgrantNode`, `handlePassgrantNodeProtocol` |
+| `@passgrant/adapters/express` | Express 5 | `passgrantExpress`, `passgrantExpressProtocol`, `getPassgrantContext` |
+| `@passgrant/adapters/fastify` | Fastify 5 | `passgrantFastify`, `passgrantFastifyProtocol`, `getPassgrantContext` |
 
 ## インストール
 
@@ -112,6 +115,110 @@ await store.initSchema();
 ```
 
 `@libsql/client` を使う場合は `fromLibsql(client)` またはクライアント本体を `new SqlitePassgrantStore(client)` へ渡します。
+
+## Node.js HTTP、Express 5、Fastify 5 でデプロイを承認する
+
+次の例は `POST /api/deploy` を保護します。動作を確認できるように、デプロイの代わりに利用者の ID と受け取ったバイト列を返します。共通の設定を `common.ts` に保存し、利用するサーバーの例を 1 つ選んでください。TypeScript の ESM プロジェクトで `@types/node` を使います。
+
+### 共通の設定
+
+`origin` にはエージェントが署名に使う公開オリジンを指定します。ホスト名をリクエストヘッダーから取得する処理はありません。プロキシを使う場合もパスとクエリをそのまま転送してください。`baseUrl` は承認用の公開 URL です。末尾のパスを `basePath` に合わせます。ここでは動作確認用に `MemoryStore` を使います。
+
+```ts
+import { MemoryStore, PassgrantServer } from "@passgrant/core";
+
+export const origin = "https://api.example.com";
+const basePath = "/auth";
+export const server = new PassgrantServer({
+  rpId: "api.example.com",
+  expectedOrigins: [origin],
+  baseUrl: origin + basePath,
+  store: new MemoryStore(),
+});
+export const protocol = { server, origin, basePath };
+export const route = { server, origin, requiredScope: "deploy", maxBodyBytes: 65536 };
+```
+
+### Node.js HTTP
+
+`app.listen(3000)` で起動します。プロトコルの処理が `false` を返した時点では本文は未読です。通常のルートで読み取れます。検証結果が `null` の場合はそこで処理を終えてください。
+
+```ts
+import { createServer } from "node:http";
+import { handlePassgrantNodeProtocol, verifyPassgrantNode } from "@passgrant/adapters/node";
+import { protocol, route } from "./common.js";
+
+export const app = createServer((req, res) => {
+  async function dispatch() {
+    if (await handlePassgrantNodeProtocol(req, res, protocol)) return;
+    if (req.method === "POST" && req.url?.split("?")[0] === "/api/deploy") {
+      const ctx = await verifyPassgrantNode(req, res, route);
+      if (!ctx) return;
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ subject: ctx.subject, bytes: [...ctx.bodyBytes] }));
+      return;
+    }
+    res.end("public");
+  }
+  dispatch().catch(() => {
+    if (res.headersSent) return res.destroy();
+    res.writeHead(500).end();
+  });
+});
+```
+
+### Express 5
+
+`express@5` と `@types/express@5` を追加し、`app.listen(3000)` で起動します。プロトコルの処理と保護するルートは `express.json()` より先に登録してください。`express.raw` を使うと後段でも `req.body` に元の Buffer が残ります。省略するとアダプターが本文を読みます。検証に使うのはルーターのマウント前の URL（`originalUrl`）です。
+
+```ts
+import express from "express";
+import { getPassgrantContext, passgrantExpress, passgrantExpressProtocol } from "@passgrant/adapters/express";
+import { protocol, route } from "./common.js";
+
+export const app = express();
+app.use(passgrantExpressProtocol(protocol));
+const api = express.Router();
+api.post("/deploy",
+  express.raw({ type: () => true, inflate: false, limit: route.maxBodyBytes }),
+  passgrantExpress(route),
+  (req, res) => {
+    const ctx = getPassgrantContext(req);
+    res.json({ subject: ctx.subject, bytes: [...ctx.bodyBytes] });
+  },
+);
+app.use("/api", api);
+app.post("/public", express.json(), (req, res) => res.send(req.body.message));
+```
+
+### Fastify 5
+
+`fastify@5` を追加し、`await app.listen({ port: 3000 })` で起動します。プロトコル用の `onRequest` が動くのは本文を解析する前です。保護するルートだけをプラグインにまとめ、`preHandler` に元の Buffer が届くようにします。プラグインの外では通常の JSON パーサーを使えます。アダプターが直接応答する場合は `reply.hijack()` を使うため、Fastify のシリアライザーや `onSend` は動きません。
+
+```ts
+import Fastify from "fastify";
+import { getPassgrantContext, passgrantFastify, passgrantFastifyProtocol } from "@passgrant/adapters/fastify";
+import { protocol, route } from "./common.js";
+
+export const app = Fastify();
+app.addHook("onRequest", passgrantFastifyProtocol(protocol));
+app.register(async (api) => {
+  api.removeAllContentTypeParsers();
+  api.addContentTypeParser("*", { parseAs: "buffer", bodyLimit: route.maxBodyBytes },
+    (_req, bytes, done) => done(null, bytes));
+  api.post("/deploy", { preHandler: passgrantFastify(route) }, (req) => {
+    const ctx = getPassgrantContext(req);
+    return { subject: ctx.subject, bytes: [...ctx.bodyBytes] };
+  });
+}, { prefix: "/api" });
+app.post<{ Body: { message: string } }>("/public", (req) => req.body.message);
+```
+
+### 本文と承認の扱い
+
+- 検証後は `ctx.bodyBytes` を使います。JSON の解析や文字列への変換は検証後に行ってください。元のバイト列が残っていない既読の本文や、本文付きの GET と HEAD には 400 を返します。`maxBodyBytes` の既定値は 1 MiB です。上限を超えると 413 を返します。前段のパーサーにも同じ上限を設定します。
+- 委任の `stepUpScopes` だけに `deploy` がある場合は 428 を返します。毎回承認を求めるには `route` に `stepUp: true` を追加します。承認後の再送で検証に成功すると `ctx.approvalId` が入ります。承認状況はポーリングまたは SSE で確認できます。SSE の通知は同じプロセスの同じサーバーで決定を受けた場合に届きます。
+- リポジトリでは Node.js 22 で `npm run build` と `npm --prefix packages/adapters run check` を実行した後、`bash packages/adapters/integration/run.sh` でパッケージを一時ディレクトリにインストールし、上の例を型チェックして実行できます。
 
 ## セキュリティ設計
 
