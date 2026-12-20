@@ -69,7 +69,7 @@ async function checkPostgres(db: PostgresQueryable, id: string) {
 }
 
 if (process.argv[2] === "--postgres") {
-  const options = { host: process.cwd(), user: "postgres", database: "postgres", port: 5432 };
+  const options = { host: process.argv[3] ?? process.cwd(), user: "postgres", database: "postgres", port: 5432 };
   const pool = new Pool(options);
   const client = new Client(options);
   const sql = postgres({ ...options, onnotice: () => {} });
