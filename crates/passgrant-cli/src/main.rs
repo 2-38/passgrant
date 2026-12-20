@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod key_storage;
+mod preview;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -173,6 +174,8 @@ enum Commands {
         #[arg(long)]
         signature_only: bool,
     },
+    /// Estimate one operation offline using a full signed chain (never grants access)
+    Preview(preview::Args),
     /// Verify a Mandate Chain (Root WebAuthn + Sub-Mandates + Monotonic Attenuation + Kill Switch)
     VerifyChain {
         /// Path to MandateChain JSON file
@@ -698,6 +701,7 @@ fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String
             Ok(())
         }
 
+        Commands::Preview(_) => unreachable!("preview runs before key storage setup"),
         Commands::VerifyChain {
             chain,
             rp_id,
@@ -1259,7 +1263,22 @@ fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // Clap diagnostics can echo sensitive arguments. Keep preview failures redacted.
+        Err(error)
+            if error.use_stderr()
+                && std::env::args_os()
+                    .nth(1)
+                    .is_some_and(|arg| arg == "preview") =>
+        {
+            return ExitCode::from(preview::invalid_arguments());
+        }
+        Err(error) => error.exit(),
+    };
+    if let Commands::Preview(args) = cli.command {
+        return ExitCode::from(args.run());
+    }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {

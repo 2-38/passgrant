@@ -89,6 +89,23 @@ cargo build --release -p passgrant-cli
 
 鍵を作っただけでは API を操作する権限はありません。[`passgrant request`](./skills/passgrant/SKILL.md) を使うには、その鍵に対して署名済みの委任チェーンを取得し、利用する API の URL を指定してください。
 
+#### API に送信せずに権限を確認する
+
+リポジトリの直下で次のコマンドを実行すると、Rust のソースから CLI をビルドして架空の委任を検証できます。エージェントの秘密鍵は不要です。
+
+```bash
+cargo run -q -p passgrant-cli --example preview_fixture
+cargo run -q -p passgrant-cli -- preview \
+  --chain target/preview/chain.json --credentials target/preview/credential.json \
+  --rp-id api.example.com --origin https://api.example.com \
+  --scope repo:read --method GET --url https://api.example.com/repos \
+  --simulate-at 1766200200 --json
+```
+
+この例では読み取りに個別の承認は不要と見込まれます（`direct`、終了コード 0）。同じ委任で `--scope repo:write --method POST` に変えると個別の承認が必要です（`step_up`、終了コード 2）。説明を読むには `--json` を外します。
+
+`--simulate-at` はテスト用の時刻を指定します。現在の権限を見積もるにはこの指定を外し、署名済みの委任チェーン全体と信頼できる公開資格情報を使ってください。失効の確認は `--revoked` で指定した ID に限ります。この確認で権限は増えません。実際に承認や実行ができるかどうかはサーバーが判断します。[判定と終了コードの一覧](./examples/preview/README.md)
+
 ## セキュリティモデル
 
 - 最初の委任状（Root Mandate）にはパスキーで本人確認（`UV=1`）をして署名します。親エージェントはオフラインでもサブエージェントに権限を委任できます。権限、期限、委任の深さや制約は親の範囲を超えられません。期限の延長にはパスキーでの再署名が必要です。最初の委任を取り消すと、配下のエージェントを列挙せずにすべての委任を無効にできます。
