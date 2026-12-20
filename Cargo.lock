@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "passgrant-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "hex",
@@ -941,7 +941,7 @@ dependencies = [
 
 [[package]]
 name = "passgrant-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -963,7 +963,7 @@ dependencies = [
 
 [[package]]
 name = "passgrant-ffi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "passgrant-core",
  "serde",
@@ -974,7 +974,7 @@ dependencies = [
 
 [[package]]
 name = "passgrant-wasm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "getrandom 0.2.17",
  "passgrant-core",
