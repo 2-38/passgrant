@@ -24,7 +24,7 @@ describe("@passgrant/adapters — subpath exports & zero external runtime deps",
     expect(Object.keys(pkg.dependencies ?? {})).toEqual([]);
     expect(pkg.peerDependencies?.["@passgrant/core"]).toBeTruthy();
 
-    for (const subpath of [".", "./d1", "./sqlite", "./postgres", "./hono", "./next", "./workers"]) {
+    for (const subpath of [".", "./d1", "./sqlite", "./postgres", "./hono", "./next", "./workers", "./node", "./express", "./fastify"]) {
       expect(pkg.exports[subpath]).toBeDefined();
       expect(pkg.exports[subpath]?.import).toMatch(/^\.\/dist\/.*\.js$/);
       expect(pkg.exports[subpath]?.types).toMatch(/^\.\/dist\/.*\.d\.ts$/);

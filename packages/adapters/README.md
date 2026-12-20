@@ -14,6 +14,9 @@ Each adapter is exposed via clean subpath exports and uses duck-typed interfaces
 | `@passgrant/adapters/hono` | Hono | `passgrantHono`, `mountPassgrantHonoRoutes`, `getPassgrantContext` |
 | `@passgrant/adapters/next` | Next.js App Router | `withPassgrant`, `createPassgrantNextHandlers` |
 | `@passgrant/adapters/workers` | Cloudflare Workers / Fetch | `createWorkersPassgrantHandler` |
+| `@passgrant/adapters/node` | Node.js HTTP | `verifyPassgrantNode`, `handlePassgrantNodeProtocol` |
+| `@passgrant/adapters/express` | Express 5 | `passgrantExpress`, `passgrantExpressProtocol`, `getPassgrantContext` |
+| `@passgrant/adapters/fastify` | Fastify 5 | `passgrantFastify`, `passgrantFastifyProtocol`, `getPassgrantContext` |
 
 ## Installation
 
@@ -112,6 +115,110 @@ await store.initSchema();
 ```
 
 For `@libsql/client`, pass `fromLibsql(client)` (or the client directly) into `new SqlitePassgrantStore(client)`.
+
+## Protect a deployment with Node.js HTTP, Express 5 or Fastify 5
+
+The examples protect `POST /api/deploy` and echo the subject and bytes so you can check the result without deploying anything. Save the shared settings as `common.ts` and choose one server below. Use a TypeScript ESM project with `@types/node`.
+
+### Shared settings
+
+Set `origin` to the public origin the agent signs. The adapters ignore host and forwarding headers when building the URL. Preserve the path and query through any proxy. The public approval URL in `baseUrl` must include the same prefix as `basePath`. This example uses `MemoryStore` for local testing.
+
+```ts
+import { MemoryStore, PassgrantServer } from "@passgrant/core";
+
+export const origin = "https://api.example.com";
+const basePath = "/auth";
+export const server = new PassgrantServer({
+  rpId: "api.example.com",
+  expectedOrigins: [origin],
+  baseUrl: origin + basePath,
+  store: new MemoryStore(),
+});
+export const protocol = { server, origin, basePath };
+export const route = { server, origin, requiredScope: "deploy", maxBodyBytes: 65536 };
+```
+
+### Node.js HTTP
+
+Start with `app.listen(3000)`. When the protocol handler returns `false`, the next route can still read the stream. Stop when verification returns `null`.
+
+```ts
+import { createServer } from "node:http";
+import { handlePassgrantNodeProtocol, verifyPassgrantNode } from "@passgrant/adapters/node";
+import { protocol, route } from "./common.js";
+
+export const app = createServer((req, res) => {
+  async function dispatch() {
+    if (await handlePassgrantNodeProtocol(req, res, protocol)) return;
+    if (req.method === "POST" && req.url?.split("?")[0] === "/api/deploy") {
+      const ctx = await verifyPassgrantNode(req, res, route);
+      if (!ctx) return;
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ subject: ctx.subject, bytes: [...ctx.bodyBytes] }));
+      return;
+    }
+    res.end("public");
+  }
+  dispatch().catch(() => {
+    if (res.headersSent) return res.destroy();
+    res.writeHead(500).end();
+  });
+});
+```
+
+### Express 5
+
+Install `express@5` and `@types/express@5`. Start with `app.listen(3000)`. Register protocol and protected routes before `express.json()`. Use `express.raw` to keep the original Buffer in `req.body` downstream, or omit it and let the adapter read the stream. The adapter uses the pre-mount `originalUrl`.
+
+```ts
+import express from "express";
+import { getPassgrantContext, passgrantExpress, passgrantExpressProtocol } from "@passgrant/adapters/express";
+import { protocol, route } from "./common.js";
+
+export const app = express();
+app.use(passgrantExpressProtocol(protocol));
+const api = express.Router();
+api.post("/deploy",
+  express.raw({ type: () => true, inflate: false, limit: route.maxBodyBytes }),
+  passgrantExpress(route),
+  (req, res) => {
+    const ctx = getPassgrantContext(req);
+    res.json({ subject: ctx.subject, bytes: [...ctx.bodyBytes] });
+  },
+);
+app.use("/api", api);
+app.post("/public", express.json(), (req, res) => res.send(req.body.message));
+```
+
+### Fastify 5
+
+Install `fastify@5` and start with `await app.listen({ port: 3000 })`. The protocol hook runs before parsing. Scope the Buffer parser to protected routes so `preHandler` receives the original bytes and other routes keep their JSON parser. Direct adapter responses call `reply.hijack()` and bypass Fastify serialization and `onSend`.
+
+```ts
+import Fastify from "fastify";
+import { getPassgrantContext, passgrantFastify, passgrantFastifyProtocol } from "@passgrant/adapters/fastify";
+import { protocol, route } from "./common.js";
+
+export const app = Fastify();
+app.addHook("onRequest", passgrantFastifyProtocol(protocol));
+app.register(async (api) => {
+  api.removeAllContentTypeParsers();
+  api.addContentTypeParser("*", { parseAs: "buffer", bodyLimit: route.maxBodyBytes },
+    (_req, bytes, done) => done(null, bytes));
+  api.post("/deploy", { preHandler: passgrantFastify(route) }, (req) => {
+    const ctx = getPassgrantContext(req);
+    return { subject: ctx.subject, bytes: [...ctx.bodyBytes] };
+  });
+}, { prefix: "/api" });
+app.post<{ Body: { message: string } }>("/public", (req) => req.body.message);
+```
+
+### Bodies and approvals
+
+- Use `ctx.bodyBytes` after verification. Decode text or parse JSON then. A consumed stream without the original bytes or a GET or HEAD with a body returns 400. The default `maxBodyBytes` is 1 MiB. Larger bodies return 413. Set the same limit on upstream parsers.
+- A mandate with `deploy` only in `stepUpScopes` triggers 428. Set `stepUp: true` on `route` to always require approval. The verified retry includes `ctx.approvalId`. Poll for status or use SSE. Live SSE updates require the decision to reach the same server instance in the same process.
+- In this repository on Node.js 22, run `npm run build`, then `npm --prefix packages/adapters run check`, then `bash packages/adapters/integration/run.sh` to install the packed packages in a temporary directory, typecheck these examples and run them.
 
 ## Security Guarantees
 

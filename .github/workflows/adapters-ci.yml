@@ -57,3 +57,6 @@ jobs:
 
       - name: Build, Typecheck & Run Adapter Unit/Integration/Race Tests
         run: npm --prefix packages/adapters run check
+
+      - name: Typecheck and run packed Node HTTP, Express 5 and Fastify 5 examples
+        run: bash packages/adapters/integration/run.sh

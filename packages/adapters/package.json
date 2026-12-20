@@ -1,7 +1,7 @@
 {
   "name": "@passgrant/adapters",
   "version": "0.1.0",
-  "description": "Production storage (Cloudflare D1, SQLite, PostgreSQL) and framework (Hono, Next.js App Router, Cloudflare Workers) adapters for Passgrant",
+  "description": "Production storage (Cloudflare D1, SQLite, PostgreSQL) and framework (Node.js, Express, Fastify, Hono, Next.js App Router, Cloudflare Workers) adapters for Passgrant",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -36,6 +36,18 @@
     "./workers": {
       "types": "./dist/workers/index.d.ts",
       "import": "./dist/workers/index.js"
+    },
+    "./node": {
+      "types": "./dist/node/index.d.ts",
+      "import": "./dist/node/index.js"
+    },
+    "./express": {
+      "types": "./dist/express/index.d.ts",
+      "import": "./dist/express/index.js"
+    },
+    "./fastify": {
+      "types": "./dist/fastify/index.d.ts",
+      "import": "./dist/fastify/index.js"
     }
   },
   "files": [
