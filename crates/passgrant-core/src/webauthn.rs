@@ -75,10 +75,22 @@ pub fn der_to_p1363(der: &[u8]) -> Result<[u8; 64]> {
     offset += 1;
     if (seq_len & 0x80) != 0 {
         let len_bytes = seq_len & 0x7f;
-        if len_bytes == 0 || len_bytes > 2 || offset + len_bytes > der.len() {
+        if len_bytes == 0
+            || len_bytes > 2
+            || offset
+                .checked_add(len_bytes)
+                .is_none_or(|end| end > der.len())
+        {
             return Err(PassgrantError::forbidden(
                 "invalid_signature",
                 "Invalid DER sequence length",
+            ));
+        }
+        // Strict DER: reject non-canonical leading zero in multi-byte length
+        if der[offset] == 0x00 {
+            return Err(PassgrantError::forbidden(
+                "invalid_signature",
+                "Non-canonical DER sequence length",
             ));
         }
         seq_len = 0;
@@ -86,8 +98,14 @@ pub fn der_to_p1363(der: &[u8]) -> Result<[u8; 64]> {
             seq_len = (seq_len << 8) | usize::from(der[offset]);
             offset += 1;
         }
+        if seq_len < 128 {
+            return Err(PassgrantError::forbidden(
+                "invalid_signature",
+                "Non-canonical DER long-form length",
+            ));
+        }
     }
-    if offset + seq_len != der.len() {
+    if offset.checked_add(seq_len) != Some(der.len()) {
         return Err(PassgrantError::forbidden(
             "invalid_signature",
             "DER signature length mismatch",
@@ -108,17 +126,35 @@ pub fn der_to_p1363(der: &[u8]) -> Result<[u8; 64]> {
                 "Truncated DER INTEGER length",
             ));
         }
-        let len = usize::from(der[*offset]);
+        let raw_len = der[*offset];
+        if (raw_len & 0x80) != 0 {
+            return Err(PassgrantError::forbidden(
+                "invalid_signature",
+                "Unsupported multi-byte DER INTEGER length",
+            ));
+        }
+        let len = usize::from(raw_len);
         *offset += 1;
-        if len == 0 || *offset + len > der.len() {
+        let end = offset.checked_add(len).ok_or_else(|| {
+            PassgrantError::forbidden("invalid_signature", "DER INTEGER length overflow")
+        })?;
+        if len == 0 || end > der.len() {
             return Err(PassgrantError::forbidden(
                 "invalid_signature",
                 "Invalid DER INTEGER length",
             ));
         }
-        let mut slice = &der[*offset..*offset + len];
-        *offset += len;
+        let mut slice = &der[*offset..end];
+        *offset = end;
 
+        // Strict DER: ECDSA r and s are non-negative unsigned integers;
+        // a high bit without leading 0x00 denotes a negative ASN.1 INTEGER.
+        if (slice[0] & 0x80) != 0 {
+            return Err(PassgrantError::forbidden(
+                "invalid_signature",
+                "Negative DER INTEGER not permitted in ECDSA signature",
+            ));
+        }
         // Strip single canonical positive-sign leading zero byte
         if slice.len() > 1 && slice[0] == 0x00 {
             if (slice[1] & 0x80) == 0 {

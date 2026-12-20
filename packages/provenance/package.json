@@ -14,6 +14,9 @@
   "files": [
     "dist"
   ],
+  "scripts": {
+    "test": "vitest run --config vitest.config.ts"
+  },
   "engines": {
     "node": ">=20.0.0"
   }

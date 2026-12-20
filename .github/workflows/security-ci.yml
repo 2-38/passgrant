@@ -1,0 +1,149 @@
+name: Security Hardening CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust-security:
+    name: Rust Proptest, Fuzz Regression, Keychain, Provenance & Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (with wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Rust cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify #![forbid(unsafe_code)] in core and CLI
+        run: |
+          grep -qxF '#![forbid(unsafe_code)]' crates/passgrant-core/src/lib.rs
+          grep -qxF '#![forbid(unsafe_code)]' crates/passgrant-cli/src/main.rs
+          for f in fuzz/fuzz_targets/*.rs; do
+            grep -qxF '#![forbid(unsafe_code)]' "$f"
+          done
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy lints (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run full workspace tests (unit, conformance, proptest, fuzz regression, provenance, CLI keychain)
+        run: cargo test --workspace
+
+      - name: Explicitly run proptest security suite
+        run: cargo test -p passgrant-core --test proptest_security
+
+      - name: Explicitly run deterministic fuzz corpus & mutation regression (10,000+ cases)
+        run: cargo test -p passgrant-core --test fuzz_regression
+
+      - name: Verify fuzz corpus integrity (all 4 targets present and non-empty)
+        run: |
+          for target in fuzz_jcs fuzz_webauthn_verify fuzz_mandate_chain fuzz_dpop_and_prf; do
+            test -f "fuzz/fuzz_targets/${target}.rs"
+            count=$(find "fuzz/corpus/${target}" -type f | wc -l)
+            test "$count" -ge 1
+            echo "Verified fuzz target ${target} (${count} seed files)"
+          done
+
+      - name: Verify wasm32-unknown-unknown target build
+        run: cargo check -p passgrant-wasm --target wasm32-unknown-unknown
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
+      - name: Run cargo audit on Cargo.lock
+        run: cargo audit
+
+  provenance-and-cli-security:
+    name: Signed Provenance (TS), Headless CLI Keychain & 3-Way Interop
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Verify @passgrant/provenance has zero external runtime dependencies
+        run: |
+          node -e '
+          const fs = require("fs");
+          const pkg = JSON.parse(fs.readFileSync("packages/provenance/package.json", "utf8"));
+          const deps = Object.keys(pkg.dependencies || {});
+          if (deps.length !== 0) {
+            throw new Error(`@passgrant/provenance must have 0 runtime deps, got: ${deps.join(",")}`);
+          }
+          console.log("@passgrant/provenance has 0 runtime dependencies");
+          '
+
+      - name: Build, typecheck, and run TS + @passgrant/provenance security tests
+        run: |
+          npm run build
+          npm run typecheck
+          npm test
+          npm test --workspace=@passgrant/provenance
+
+      - name: Build release CLI & verify headless keychain fail-closed + 0600 fallback
+        run: |
+          cargo build --release -p passgrant-cli
+          TMP_KEYS="$(mktemp -d)"
+          trap 'rm -rf "$TMP_KEYS"' EXIT
+
+          # 1. Headless --key-storage keychain MUST fail closed and create no files
+          if env -u DBUS_SESSION_BUS_ADDRESS PASSGRANT_KEY_DIR="$TMP_KEYS" \
+              ./target/release/passgrant keygen --key-storage keychain --out keychain:ci/failclosed; then
+            echo "ERROR: --key-storage keychain unexpectedly succeeded without keyring!"
+            exit 1
+          fi
+          test ! -e "$TMP_KEYS/ci/failclosed.jwk"
+
+          # 2. Headless --key-storage auto MUST safely fall back to 0600 file and work across commands
+          JKT=$(env -u DBUS_SESSION_BUS_ADDRESS PASSGRANT_KEY_DIR="$TMP_KEYS" \
+              ./target/release/passgrant keygen --key-storage auto --out keychain:ci/auto-agent)
+          test -n "$JKT"
+          test -f "$TMP_KEYS/ci/auto-agent.jwk"
+          MODE=$(stat -c '%a' "$TMP_KEYS/ci/auto-agent.jwk")
+          test "$MODE" = "600"
+
+          JKT2=$(env -u DBUS_SESSION_BUS_ADDRESS PASSGRANT_KEY_DIR="$TMP_KEYS" \
+              ./target/release/passgrant jkt keychain:ci/auto-agent --key-storage auto)
+          test "$JKT" = "$JKT2"
+
+          PROOF=$(env -u DBUS_SESSION_BUS_ADDRESS PASSGRANT_KEY_DIR="$TMP_KEYS" \
+              ./target/release/passgrant dpop-sign --key keychain:ci/auto-agent --key-storage auto --method GET --url https://api.example/ping)
+          test -n "$PROOF"
+
+      - name: Run 3-Way Rust <-> TypeScript <-> Python Interop Suite
+        run: npm run test:interop

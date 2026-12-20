@@ -103,10 +103,14 @@ enum PrivateKeyMaterial {
 }
 
 /// Agent signing keypair holding secret key bytes in zeroized memory.
+#[derive(ZeroizeOnDrop)]
 pub struct AgentKeyPair {
+    #[zeroize(skip)]
     algorithm: AgentKeyAlgorithm,
     secret: PrivateKeyMaterial,
+    #[zeroize(skip)]
     public_jwk: PublicJwk,
+    #[zeroize(skip)]
     jkt: String,
 }
 
