@@ -89,6 +89,23 @@ To create an agent key pair, choose unused paths outside the repository. Keep th
 
 Before using [`passgrant request`](./skills/passgrant/SKILL.md), obtain a signed mandate chain for that key and use your own API URL. Key generation alone grants no access.
 
+#### Preview one operation offline
+
+Run this from the repository root to build the CLI from source and check a fictional grant. No agent key is needed.
+
+```bash
+cargo run -q -p passgrant-cli --example preview_fixture
+cargo run -q -p passgrant-cli -- preview \
+  --chain target/preview/chain.json --credentials target/preview/credential.json \
+  --rp-id api.example.com --origin https://api.example.com \
+  --scope repo:read --method GET --url https://api.example.com/repos \
+  --simulate-at 1766200200 --json
+```
+
+Reading looks direct (`direct`, exit 0). Change the same command to `--scope repo:write --method POST` to see the approval requirement (`step_up`, exit 2). Omit `--json` for a short explanation.
+
+For a current estimate, omit the fixture's `--simulate-at` time and supply your full signed chain and trusted public credentials. Only IDs you list with `--revoked` are checked for revocation. The estimate grants no access and guarantees neither approval nor execution. See [decisions and exit codes](./examples/preview/README.md).
+
 ## Security model
 
 - Sign the initial grant (Root Mandate) with a passkey and user verification (`UV=1`). Sub-agents can receive narrower grants offline, subject to the parent's scopes, expiry, delegation depth and constraints. Expiry requires a new passkey signature. Revoking the root invalidates all descendants without enumerating them.

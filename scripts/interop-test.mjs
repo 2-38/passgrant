@@ -4,6 +4,7 @@
  *   Rust (passgrant CLI / crates/passgrant-core) <-> TypeScript (@passgrant/core, @passgrant/prf-vault) <-> Python (python/passgrant)
  *
  * Verifies:
+ * Offline CLI preview against in-memory PassgrantServer.protect.
  * 1. conformance/vectors.json across Rust, TS, and Python.
  * 2. Rust CLI -> TS & Python (Sub-Mandate attenuation + DPoP).
  * 3. TS -> Rust CLI (full WebAuthn Root Mandate + Sub-Mandate chain + DPoP).
@@ -14,7 +15,7 @@
  */
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -22,6 +23,8 @@ import { fileURLToPath } from "node:url";
 
 import {
   MemoryStore,
+  PassgrantServer,
+  encodeMandateChainHeader,
   base64UrlDecode,
   base64UrlEncode,
   buildRootMandateEnvelope,
@@ -172,6 +175,93 @@ async function main() {
     const now = 1766200200;
     const rpId = "interop.passgrant.example";
     const origin = "https://interop.passgrant.example";
+
+    await check("Offline preview matches in-memory PassgrantServer.protect", async () => {
+      const agent = await generateAgentKeyPair();
+      const child = await generateAgentKeyPair();
+      const payload = createRootMandatePayload({
+        mandateId: "preview_root", subject: "sub_interop_alice", rpId,
+        agentJkt: agent.jkt, scopes: ["read", "parent"], stepUpScopes: ["read", "write"],
+        maxDepth: 1, issuedAt: now - 30, expiresAt: now + 600,
+      });
+      const fixture = await createRealWebAuthnFixture(rpId, origin, await computeMandateDigest(payload));
+      const root = buildRootMandateEnvelope({
+        payload, agentPublicKey: agent.publicJwk, assertion: fixture.assertion,
+      });
+      const credentials = join(workDir, "preview-credentials.json");
+      const file = join(workDir, "preview-chain.json");
+      writeFileSync(credentials, JSON.stringify([fixture.credential]));
+      const sign = async (constraints) => {
+        const leaf = await issueSubMandate({
+          parent: root, parentKeyPair: agent, childAgentPublicKey: child.publicJwk,
+          mandateId: "preview_child", scopes: ["read"], stepUpScopes: ["read", "write"],
+          constraints, issuedAt: now - 10, expiresAt: now + 300, maxDepth: 0,
+        });
+        const chain = [root, leaf];
+        writeFileSync(file, JSON.stringify(chain));
+        return chain;
+      };
+      const chain = await sign({
+        allowedMethods: ["post"], allowedHosts: [rpId, rpId + ":8443"],
+        allowedPaths: ["/items", "/orders/"], maxAmount: 10, currency: "JPY",
+      });
+      const preview = (scope, method, url, ...extra) => {
+        const result = spawnSync(RUST_BIN, [
+          "preview", "--json", "--credentials", credentials, "--chain", file,
+          "--rp-id", rpId, "--origin", origin, "--simulate-at", String(now),
+          "--scope", scope, "--method", method, "--url", url, ...extra,
+        ], { encoding: "utf8" });
+        assert.equal(result.stderr, "");
+        const out = JSON.parse(result.stdout);
+        assert.equal(result.status, out.exitCode);
+        return out;
+      };
+      // Call the wrapped handler directly. No fetch, listener or approval callback.
+      for (const {
+        scope = "read", method = "POST", url = origin + "/items", amount = 10,
+        currency = "JPY", alwaysStepUp = false, status = 200,
+      } of [
+        {}, { scope: "write", status: 428 }, { alwaysStepUp: true, status: 428 },
+        { scope: "parent", alwaysStepUp: true, status: 403 },
+        { method: "GET", status: 403 }, { url: origin + ":8443/items/42?q=1" },
+        { url: origin + ":443/orders/42" }, { url: origin + "/orders", status: 403 },
+        { url: origin + ":9443/items", status: 403 }, { url: "https://example.org/items", status: 403 },
+        { url: origin + "/items2", status: 403 }, { amount: 10.5, status: 403 },
+        { amount: 0 }, { currency: "jpy", status: 403 },
+      ]) {
+        const store = new MemoryStore();
+        await store.saveCredential(fixture.credential);
+        const server = new PassgrantServer({ rpId, expectedOrigins: [origin], baseUrl: origin, store, now: () => now });
+        const route = server.protect(
+          { scope, alwaysStepUp, extractAmount: () => ({ amount, currency }) },
+          () => new Response(null),
+        );
+        const { proof } = await createDpopProof({ keyPair: child, method, url, iat: now });
+        const response = await route(new Request(url, {
+          method, headers: { "X-Passgrant-Mandate": encodeMandateChainHeader(chain), DPoP: proof },
+        }));
+        assert.equal(response.status, status);
+        const out = preview(scope, method, url, "--amount", String(amount), "--currency", currency,
+          ...(alwaysStepUp ? ["--always-step-up"] : []));
+        assert.equal(out.decision, { 200: "direct", 428: "step_up", 403: "out_of_scope" }[response.status]);
+        if (status === 403) assert.equal(out.reason, (await response.json()).error);
+      }
+      const local = (...args) => preview("read", "POST", origin + "/items", ...args);
+      const uncertain = (out, reason) => {
+        assert.equal(out.decision, "indeterminate");
+        assert.equal(out.exitCode, 4);
+        assert.equal(out.reason, reason);
+      };
+      uncertain(local(), "missing_amount");
+      uncertain(local("--amount", "10"), "missing_currency");
+      assert.equal(local("--currency", "USD").reason, "currency_mismatch");
+      assert.equal(local("--revoked", "preview_child").reason, "mandate_revoked");
+      for (const constraints of [{ maxRequests: 1 }, { region: "local" }]) {
+        await sign(constraints);
+        uncertain(local(), constraints.maxRequests ? "request_limit" : "custom_constraints");
+        assert.equal(preview("parent", "POST", origin + "/items").decision, "out_of_scope");
+      }
+    });
 
     // =========================================================================
     // 1. Conformance vectors across Rust, TS, and Python
@@ -964,7 +1054,7 @@ print("OK")
       assert.match(revErr, /mandate_revoked/);
     });
 
-    console.log(`\nAll ${passedChecks}/6 3-way Rust <-> TS <-> Python interop test groups passed!`);
+    console.log(`\nAll ${passedChecks} 3-way Rust <-> TS <-> Python interop test groups passed!`);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

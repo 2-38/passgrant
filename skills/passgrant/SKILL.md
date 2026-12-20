@@ -68,6 +68,8 @@ passgrant verify-vectors conformance/vectors.json
 passgrant verify-manifest --manifest passgrant-manifest.json --origin https://approve.example.com
 ```
 
+Before sending, [run `passgrant preview` from source](../../README.md#preview-one-operation-offline) with the full signed chain and trusted public credentials. Only a direct estimate exits 0. A preview grants no access and cannot check live revocations or obtain approval.
+
 ### TypeScript (`@passgrant/core` — Zero-Dep Web Crypto for Workers / Browser / Node)
 
 ```ts
