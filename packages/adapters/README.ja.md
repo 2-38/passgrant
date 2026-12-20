@@ -24,7 +24,7 @@
 npm install @passgrant/core @passgrant/adapters
 ```
 
-## 3〜5 行での導入例
+## 導入例
 
 ### 1. Hono (`@passgrant/adapters/hono`)
 
@@ -90,31 +90,67 @@ Cloudflare Workers の Cron Trigger（`scheduled`）から `D1PassgrantStore.pru
 
 ### 4. PostgreSQL (`@passgrant/adapters/postgres`)
 
-`pg`（`Pool` / `Client`）、`@neondatabase/serverless`、Supabase Postgres、`postgres.js`（`fromPostgresJs(sql)` 経由）に対応しています。
+`npm install pg` を実行します。TypeScript では `npm install -D @types/pg @types/node` も実行してください。テーブルとインデックスを作成できるローカルのテスト用データベースを用意し、接続 URL を環境変数 `DATABASE_URL` に設定します。次の例を `store.mjs` に保存し、`node store.mjs` を実行すると `true` が表示されます。
 
-```ts
+```js
 import { Pool } from "pg";
-import { PassgrantServer } from "@passgrant/core";
 import { PostgresPassgrantStore } from "@passgrant/adapters/postgres";
 
-const store = new PostgresPassgrantStore(new Pool({ connectionString: process.env.DATABASE_URL }));
-await store.initSchema(); // TIMESTAMPTZ と JSONB を使う PASSGRANT_POSTGRES_SCHEMA を適用
-const server = new PassgrantServer({ rpId: "api.example.com", expectedOrigins: ["https://api.example.com"], baseUrl: "https://api.example.com", store });
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error("Set DATABASE_URL");
+const db = new Pool({ connectionString: url });
+const store = new PostgresPassgrantStore(db);
+try {
+  await store.initSchema();
+  await store.revoke("local-demo", Math.floor(Date.now() / 1000));
+  console.log(await store.isRevoked("local-demo"));
+} finally {
+  await db.end();
+}
+```
+
+`pg.Client` を使う場合は `await db.connect()` で接続してからストアに渡します。`@neondatabase/serverless` や Supabase Postgres でも `pg` 互換のクライアントを使えます。
+
+postgres.js を使う場合は `npm install postgres` を実行します。上の例の `import` から `const store` までを次のコードに置き換えてください。
+
+```js
+import postgres from "postgres";
+import { PostgresPassgrantStore, fromPostgresJs } from "@passgrant/adapters/postgres";
+
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error("Set DATABASE_URL");
+const db = postgres(url);
+const store = new PostgresPassgrantStore(fromPostgresJs(db));
 ```
 
 ### 5. SQLite (`@passgrant/adapters/sqlite`)
 
-Node 22 以降に組み込まれている `node:sqlite`、`better-sqlite3`、`@libsql/client` でそのまま動作します。
+Node.js 22.24.0 の `node:sqlite` で試せます。次の例を `store.mjs` に保存し、`node store.mjs` を実行してください。同じキーを2回使うと、初回は `true`、2回目は `false` が表示されます。メモリー内のデータは接続を閉じると消えます。
 
-```ts
+```js
 import { DatabaseSync } from "node:sqlite";
 import { SqlitePassgrantStore } from "@passgrant/adapters/sqlite";
 
-const store = new SqlitePassgrantStore(new DatabaseSync("./passgrant.db"));
-await store.initSchema();
+const db = new DatabaseSync(":memory:");
+const store = new SqlitePassgrantStore(db);
+try {
+  await store.initSchema();
+  const now = Math.floor(Date.now() / 1000);
+  console.log(await store.consumeJti("demo", now + 60, now));
+  console.log(await store.consumeJti("demo", now + 60, now));
+} finally {
+  db.close();
+}
 ```
 
-`@libsql/client` を使う場合は `fromLibsql(client)` またはクライアント本体を `new SqlitePassgrantStore(client)` へ渡します。
+ほかのドライバーでも `db` を直接渡せます。使うドライバーだけをインストールし、最初の `import` と `const db` の行を表のとおりに置き換えてください。
+
+| インストール | 最初の import | `const db` |
+| --- | --- | --- |
+| `npm install better-sqlite3` | `import SQLite from "better-sqlite3";` | `const db = new SQLite(":memory:");` |
+| `npm install @libsql/client` | `import { createClient } from "@libsql/client";` | `const db = createClient({ url: "file::memory:" });` |
+
+TypeScript で `better-sqlite3` を使う場合は `npm install -D @types/better-sqlite3` も実行します。`SqliteDriver` が必要な場合は `@passgrant/adapters/sqlite` からヘルパーをインポートしてください。`node:sqlite` と `better-sqlite3` には `fromNodeSqlite(db)`、libSQL には `fromLibsql(db)` を使います。
 
 ## Node.js HTTP、Express 5、Fastify 5 でデプロイを承認する
 
@@ -232,4 +268,10 @@ app.post<{ Body: { message: string } }>("/public", (req) => req.body.message);
 
 ```bash
 npm --prefix packages/adapters run check
+```
+
+core と adapters をビルドした後、次のコマンドで配布用パッケージを一時ディレクトリにインストールし、SQLite 3 種の読み書きと D1・PostgreSQL の型を確認できます。末尾に `--postgres` を付けると一時クラスタで PostgreSQL の読み書きも確認します。`initdb` と `pg_ctl` が PATH に必要です。
+
+```bash
+bash packages/adapters/integration/storage/run.sh
 ```

@@ -158,16 +158,24 @@ export interface PostgresJsLike {
   ): Promise<T & { count?: number }>;
 }
 
+// postgres.js returns a mutable RowList and serializes parameters in place.
+interface PostgresJsExecutor {
+  unsafe<T extends Record<string, unknown>[] = Record<string, unknown>[]>(
+    query: string,
+    parameters?: unknown[],
+  ): Promise<T & { count?: number }>;
+}
+
 /**
  * Adapts a `postgres.js` (`postgres(url)`) instance into a `PostgresQueryable`.
  */
-export function fromPostgresJs(sql: PostgresJsLike): PostgresQueryable {
+export function fromPostgresJs(sql: PostgresJsExecutor): PostgresQueryable {
   return {
     async query<T = Record<string, unknown>>(
       text: string,
       values: readonly unknown[] = [],
     ): Promise<PostgresQueryResult<T>> {
-      const rows = await sql.unsafe(text, values);
+      const rows = await sql.unsafe(text, [...values]);
       return {
         rows: Array.from(rows) as unknown as T[],
         rowCount: typeof rows.count === "number" ? rows.count : rows.length,
@@ -227,11 +235,12 @@ export class PostgresPassgrantStore implements PassgrantStore {
     return res.rows.map(mapCredentialRow);
   }
 
+  // Bind serialized JSON as text so postgres.js does not stringify it a second time.
   async saveCredential(credential: StoredCredential): Promise<void> {
     await this.client.query(
       `INSERT INTO passgrant_credentials (
          credential_id, subject, rp_id, alg, public_key_jwk, sign_count, label, created_at, last_used_at
-       ) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, to_timestamp($8), to_timestamp($9))
+       ) VALUES ($1, $2, $3, $4, $5::text::jsonb, $6, $7, to_timestamp($8), to_timestamp($9))
        ON CONFLICT (credential_id) DO UPDATE SET
          subject = EXCLUDED.subject,
          rp_id = EXCLUDED.rp_id,
@@ -277,8 +286,8 @@ export class PostgresPassgrantStore implements PassgrantStore {
          envelope_json, created_at
        ) VALUES (
          $1, $2, $3, $4, $5, $6, $7,
-         $8::jsonb, $9::jsonb, $10::jsonb, $11, to_timestamp($12), to_timestamp($13),
-         $14::jsonb, to_timestamp($15)
+         $8::text::jsonb, $9::text::jsonb, $10::text::jsonb, $11, to_timestamp($12), to_timestamp($13),
+         $14::text::jsonb, to_timestamp($15)
        )
        ON CONFLICT (mandate_id) DO UPDATE SET
          root_mandate_id = EXCLUDED.root_mandate_id,
@@ -375,7 +384,7 @@ export class PostgresPassgrantStore implements PassgrantStore {
        ) VALUES (
          $1, $2, $3, $4, $5, $6, $7,
          $8, $9, $10, $11, $12, $13, $14,
-         $15::jsonb, $16, to_timestamp($17), to_timestamp($18), to_timestamp($19), $20, $21
+         $15::text::jsonb, $16, to_timestamp($17), to_timestamp($18), to_timestamp($19), $20, $21
        )`,
       [
         record.approvalId,
@@ -433,7 +442,7 @@ export class PostgresPassgrantStore implements PassgrantStore {
     await this.client.query(
       `UPDATE passgrant_approvals
        SET status = $1,
-           summary_json = $2::jsonb,
+           summary_json = $2::text::jsonb,
            expires_at = to_timestamp($3),
            decided_at = to_timestamp($4),
            decided_credential_id = $5,

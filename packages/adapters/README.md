@@ -24,7 +24,7 @@ Each adapter is exposed via clean subpath exports and uses duck-typed interfaces
 npm install @passgrant/core @passgrant/adapters
 ```
 
-## Quick Start (3-5 Lines)
+## Quick Start
 
 ### 1. Hono (`@passgrant/adapters/hono`)
 
@@ -90,31 +90,67 @@ Use `D1PassgrantStore.pruneExpired()` inside a Cloudflare Cron Trigger (`schedul
 
 ### 4. PostgreSQL (`@passgrant/adapters/postgres`)
 
-Works with `pg` (`Pool` / `Client`), `@neondatabase/serverless`, Supabase Postgres, or `postgres.js` (via `fromPostgresJs(sql)`):
+Run `npm install pg`. For TypeScript, also run `npm install -D @types/pg @types/node`. Set `DATABASE_URL` to the connection URL of a local test database where you can create tables and indexes. Save this example as `store.mjs` and run `node store.mjs`. It prints `true`.
 
-```ts
+```js
 import { Pool } from "pg";
-import { PassgrantServer } from "@passgrant/core";
 import { PostgresPassgrantStore } from "@passgrant/adapters/postgres";
 
-const store = new PostgresPassgrantStore(new Pool({ connectionString: process.env.DATABASE_URL }));
-await store.initSchema(); // applies PASSGRANT_POSTGRES_SCHEMA (TIMESTAMPTZ + JSONB)
-const server = new PassgrantServer({ rpId: "api.example.com", expectedOrigins: ["https://api.example.com"], baseUrl: "https://api.example.com", store });
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error("Set DATABASE_URL");
+const db = new Pool({ connectionString: url });
+const store = new PostgresPassgrantStore(db);
+try {
+  await store.initSchema();
+  await store.revoke("local-demo", Math.floor(Date.now() / 1000));
+  console.log(await store.isRevoked("local-demo"));
+} finally {
+  await db.end();
+}
+```
+
+With `pg.Client`, call `await db.connect()` before passing the client to the store. You can also use a `pg`-compatible client with `@neondatabase/serverless` or Supabase Postgres.
+
+For postgres.js, run `npm install postgres` and replace the imports through the `const store` line with the following code.
+
+```js
+import postgres from "postgres";
+import { PostgresPassgrantStore, fromPostgresJs } from "@passgrant/adapters/postgres";
+
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error("Set DATABASE_URL");
+const db = postgres(url);
+const store = new PostgresPassgrantStore(fromPostgresJs(db));
 ```
 
 ### 5. SQLite (`@passgrant/adapters/sqlite`)
 
-Works directly with Node 22+ built-in `node:sqlite`, `better-sqlite3`, or `@libsql/client`:
+Try the built-in `node:sqlite` on Node.js 22.24.0. Save this as `store.mjs` and run `node store.mjs`. Using the same key twice prints `true` then `false`. Closing the connection discards the in-memory data.
 
-```ts
+```js
 import { DatabaseSync } from "node:sqlite";
 import { SqlitePassgrantStore } from "@passgrant/adapters/sqlite";
 
-const store = new SqlitePassgrantStore(new DatabaseSync("./passgrant.db"));
-await store.initSchema();
+const db = new DatabaseSync(":memory:");
+const store = new SqlitePassgrantStore(db);
+try {
+  await store.initSchema();
+  const now = Math.floor(Date.now() / 1000);
+  console.log(await store.consumeJti("demo", now + 60, now));
+  console.log(await store.consumeJti("demo", now + 60, now));
+} finally {
+  db.close();
+}
 ```
 
-For `@libsql/client`, pass `fromLibsql(client)` (or the client directly) into `new SqlitePassgrantStore(client)`.
+You can pass either of these clients directly too. Install only the driver you need and replace the first import and the `const db` line as shown below.
+
+| Install | First import | `const db` |
+| --- | --- | --- |
+| `npm install better-sqlite3` | `import SQLite from "better-sqlite3";` | `const db = new SQLite(":memory:");` |
+| `npm install @libsql/client` | `import { createClient } from "@libsql/client";` | `const db = createClient({ url: "file::memory:" });` |
+
+For TypeScript with `better-sqlite3`, also run `npm install -D @types/better-sqlite3`. If you need a `SqliteDriver`, import the helper from `@passgrant/adapters/sqlite`. Use `fromNodeSqlite(db)` for `node:sqlite` and `better-sqlite3`, or `fromLibsql(db)` for libSQL.
 
 ## Protect a deployment with Node.js HTTP, Express 5 or Fastify 5
 
@@ -232,4 +268,10 @@ app.post<{ Body: { message: string } }>("/public", (req) => req.body.message);
 
 ```bash
 npm --prefix packages/adapters run check
+```
+
+After building core and adapters, run the following command to install the tarballs in a temporary directory, test all three SQLite drivers and check the D1 and PostgreSQL types. Append `--postgres` to test PostgreSQL in a temporary cluster with `initdb` and `pg_ctl` on PATH.
+
+```bash
+bash packages/adapters/integration/storage/run.sh
 ```
