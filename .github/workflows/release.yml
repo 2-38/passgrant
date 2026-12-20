@@ -4,6 +4,10 @@ on:
   push:
     tags:
       - "v*"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/release.yml"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -17,6 +21,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag_name || 'v0.1.0-dryrun' }}
 
 jobs:
   build-cli:
@@ -34,21 +41,11 @@ jobs:
             os: ubuntu-latest
             musl: true
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             musl: false
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Resolve release version label
-        id: meta
-        shell: bash
-        run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=${{ inputs.tag_name || 'v0.1.0-dryrun' }}" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Install musl-tools (Linux musl static target)
         if: matrix.musl
@@ -78,19 +75,21 @@ jobs:
       - name: Package CLI archive
         shell: bash
         run: |
-          STAGE="dist/passgrant-${{ steps.meta.outputs.tag }}-${{ matrix.target }}"
+          [[ "$VERSION" =~ ^[a-zA-Z0-9._+-]+$ ]]
+          STAGE="dist/passgrant-$VERSION-${{ matrix.target }}"
           mkdir -p "$STAGE"
           cp "target/${{ matrix.target }}/release/passgrant" "$STAGE/passgrant"
           chmod +x "$STAGE/passgrant"
           cp LICENSE README.md "$STAGE/"
-          tar -C dist -czf "dist/passgrant-${{ steps.meta.outputs.tag }}-${{ matrix.target }}.tar.gz" \
-            "passgrant-${{ steps.meta.outputs.tag }}-${{ matrix.target }}"
+          tar -C dist -czf "dist/passgrant-$VERSION-${{ matrix.target }}.tar.gz" \
+            "passgrant-$VERSION-${{ matrix.target }}"
 
       - name: Upload CLI release archive
         uses: actions/upload-artifact@v4
         with:
           name: cli-${{ matrix.target }}
           path: dist/passgrant-*.tar.gz
+          if-no-files-found: error
           retention-days: 7
 
   build-wasm:
@@ -100,16 +99,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Resolve release version label
-        id: meta
-        shell: bash
-        run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=${{ inputs.tag_name || 'v0.1.0-dryrun' }}" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Setup Rust toolchain (wasm32-unknown-unknown)
         uses: dtolnay/rust-toolchain@stable
@@ -127,30 +116,28 @@ jobs:
       - name: Package WASM archive
         shell: bash
         run: |
-          STAGE="dist/passgrant-wasm-${{ steps.meta.outputs.tag }}-wasm32-unknown-unknown"
+          [[ "$VERSION" =~ ^[a-zA-Z0-9._+-]+$ ]]
+          STAGE="dist/passgrant-wasm-$VERSION-wasm32-unknown-unknown"
           mkdir -p "$STAGE"
           cp "target/wasm32-unknown-unknown/release/passgrant_wasm.wasm" "$STAGE/passgrant_wasm.wasm"
           cp LICENSE README.md "$STAGE/"
           ls -lh "$STAGE/passgrant_wasm.wasm"
-          tar -C dist -czf "dist/passgrant-wasm-${{ steps.meta.outputs.tag }}-wasm32-unknown-unknown.tar.gz" \
-            "passgrant-wasm-${{ steps.meta.outputs.tag }}-wasm32-unknown-unknown"
+          tar -C dist -czf "dist/passgrant-wasm-$VERSION-wasm32-unknown-unknown.tar.gz" \
+            "passgrant-wasm-$VERSION-wasm32-unknown-unknown"
 
       - name: Upload WASM release archive
         uses: actions/upload-artifact@v4
         with:
           name: wasm-wasm32-unknown-unknown
           path: dist/passgrant-wasm-*.tar.gz
+          if-no-files-found: error
           retention-days: 7
 
-  release:
-    name: Checksums, Artifact Attestation & GitHub Release
+  verify:
+    name: Verify release archives and checksums
     needs: [build-cli, build-wasm]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
+    timeout-minutes: 10
     steps:
       - name: Download all release archives
         uses: actions/download-artifact@v4
@@ -158,22 +145,75 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate and verify SHA256SUMS.txt
+      - name: Check exact archive set and generate SHA256SUMS.txt
         working-directory: release-assets
+        shell: bash
         run: |
-          ls -lh
-          sha256sum *.tar.gz > SHA256SUMS.txt
+          shopt -s dotglob nullglob
+          files=(*)
+          expected=(
+            "passgrant-$VERSION-aarch64-apple-darwin.tar.gz"
+            "passgrant-$VERSION-x86_64-unknown-linux-gnu.tar.gz"
+            "passgrant-$VERSION-x86_64-unknown-linux-musl.tar.gz"
+            "passgrant-wasm-$VERSION-wasm32-unknown-unknown.tar.gz"
+          )
+          ls -lah
+          [[ ${#files[@]} -eq ${#expected[@]} ]]
+          for archive in "${expected[@]}"; do
+            tar -tzf "$archive"
+          done
+          sha256sum "${expected[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          sha256sum -c SHA256SUMS.txt
+          sha256sum --strict -c SHA256SUMS.txt
+
+      - name: Upload verified release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-release
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  attest:
+    name: Attest verified release files
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download verified release files
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-release
+          path: release-assets
 
       - name: Generate GitHub Artifact Attestations
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: release-assets/*
 
+  release:
+    name: Publish GitHub Release
+    needs: attest
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release files
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-release
+          path: release-assets
+
       - name: Publish GitHub Release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: release-assets/*
