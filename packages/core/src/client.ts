@@ -15,6 +15,9 @@ import {
 
 export interface AgentFetchOptions {
   method?: string;
+  signal?: AbortSignal;
+  /** Optional overall deadline through receipt of the final response headers. */
+  timeoutMs?: number;
   headers?: Record<string, string>;
   body?: string | Uint8Array;
   idempotencyKey?: string;
@@ -84,48 +87,38 @@ export class PassgrantAgentClient {
    * `Approval-Proof` + `Idempotency-Key`.
    */
   async fetch(url: string, options: AgentFetchOptions = {}): Promise<Response> {
-    const method = (options.method ?? "GET").toUpperCase();
-    const bodyBytes =
-      options.body === undefined
-        ? undefined
-        : typeof options.body === "string"
-          ? utf8ToBytes(options.body)
-          : options.body;
-    const idempotencyKey = options.idempotencyKey ?? randomId("idk", 16);
+    const scope = new RequestScope(options.signal, options.timeoutMs);
+    try {
+      scope.check();
+      const method = (options.method ?? "GET").toUpperCase();
+      const body = typeof options.body === "string" ? utf8ToBytes(options.body)
+        : options.body && new Uint8Array(options.body);
+      const headers = { ...options.headers, "Idempotency-Key": options.idempotencyKey ?? randomId("idk", 16) };
+      const first = await scope.run(() => this.sendSignedRequest(url, method, body, headers, scope.signal));
+      if (first.status !== 428 || options.autoWaitForApproval === false) return first;
 
-    const firstResponse = await this.sendSignedRequest(url, method, bodyBytes, {
-      ...(options.headers ?? {}),
-      "Idempotency-Key": idempotencyKey,
-    });
+      scope.startApproval(options.approvalTimeoutMs ?? 300_000);
+      const info: ApprovalRequiredPayload = await scope.run(() => first.json());
+      if (info.error !== "approval_required") {
+        throw new PassgrantError("unexpected_428", "Unexpected HTTP 428 response body", 428);
+      }
+      const { pollUrl, retryAfterMs, eventsUrl, expiresAt } = info;
+      scope.setExpiry(expiresAt);
+      const notify = options.onApprovalRequired;
+      if (notify) await scope.run(() => notify(info));
 
-    if (firstResponse.status !== 428 || options.autoWaitForApproval === false) {
-      return firstResponse;
+      const proof = options.waitMode === "sse" && eventsUrl
+        ? await this.waitViaSse(eventsUrl, scope)
+        : await this.waitViaPolling(pollUrl, retryAfterMs, scope);
+      scope.finishApproval();
+      return await scope.run(() => this.sendSignedRequest(url, method, body, {
+        ...headers,
+        "Idempotency-Key": first.headers.get("Idempotency-Key") ?? headers["Idempotency-Key"],
+        "Approval-Proof": proof,
+      }, scope.signal));
+    } finally {
+      scope.dispose();
     }
-
-    const approvalInfo = (await firstResponse.json()) as ApprovalRequiredPayload;
-    if (approvalInfo.error !== "approval_required") {
-      throw new PassgrantError("unexpected_428", "Unexpected HTTP 428 response body", 428);
-    }
-    const effectiveIdempotencyKey = firstResponse.headers.get("Idempotency-Key") ?? idempotencyKey;
-
-    if (options.onApprovalRequired) {
-      await options.onApprovalRequired(approvalInfo);
-    }
-
-    const approvalProof =
-      options.waitMode === "sse" && approvalInfo.eventsUrl
-        ? await this.waitViaSse(approvalInfo.eventsUrl, options.approvalTimeoutMs)
-        : await this.waitViaPolling(
-            approvalInfo.pollUrl,
-            approvalInfo.retryAfterMs,
-            options.approvalTimeoutMs,
-          );
-
-    return this.sendSignedRequest(url, method, bodyBytes, {
-      ...(options.headers ?? {}),
-      "Idempotency-Key": effectiveIdempotencyKey,
-      "Approval-Proof": approvalProof,
-    });
   }
 
   async sendSignedRequest(
@@ -133,120 +126,159 @@ export class PassgrantAgentClient {
     method: string,
     bodyBytes?: Uint8Array,
     extraHeaders: Record<string, string> = {},
+    signal?: AbortSignal,
   ): Promise<Response> {
-    const { proof } = await createDpopProof({
-      keyPair: this.keyPair,
-      method,
-      url,
-      body: bodyBytes,
-    });
-
+    signal?.throwIfAborted();
+    const { proof } = await createDpopProof({ keyPair: this.keyPair, method, url, body: bodyBytes });
     const headers = new Headers(extraHeaders);
     headers.set("X-Passgrant-Mandate", encodeMandateChainHeader(this.chain));
     headers.set("DPoP", proof);
-
-    const init: RequestInit = {
-      method,
-      headers,
-    };
+    const init: RequestInit = { method, headers, signal };
     if (bodyBytes && method !== "GET" && method !== "HEAD") {
       init.body = new Uint8Array(bodyBytes);
     }
-
+    signal?.throwIfAborted();
     return this.fetchImpl(url, init);
   }
 
-  private async waitViaPolling(
-    pollUrl: string,
-    retryAfterMs: number,
-    timeoutMs = 300_000,
-  ): Promise<string> {
-    const deadline = Date.now() + timeoutMs;
-    const interval = Math.max(50, retryAfterMs);
-
-    while (Date.now() < deadline) {
-      const resp = await this.sendSignedRequest(pollUrl, "GET");
+  private async waitViaPolling(url: string, retryAfterMs: number, scope: RequestScope): Promise<string> {
+    while (true) {
+      const resp = await scope.run(() => this.sendSignedRequest(url, "GET", undefined, {}, scope.signal));
       if (!resp.ok) {
-        const text = await resp.text();
+        const text = await scope.run(() => resp.text());
         throw new PassgrantError("approval_poll_failed", `Approval poll failed (${resp.status}): ${text}`, resp.status);
       }
-      const data = (await resp.json()) as {
-        status: string;
-        approvalProof?: string;
-      };
-      if (data.status === "approved" && data.approvalProof) {
-        return data.approvalProof;
+      const proof = decision(await scope.run(() => resp.json()));
+      if (proof) return proof;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await scope.run(() => new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, Math.max(50, retryAfterMs));
+        }));
+      } finally {
+        clearTimeout(timer);
       }
-      if (data.status === "rejected") {
-        throw new PassgrantError("approval_rejected", "Human approver rejected the action", 403);
-      }
-      if (data.status === "expired") {
-        throw new PassgrantError("approval_expired", "Approval request expired", 410);
-      }
-      await sleep(Math.min(interval, Math.max(10, deadline - Date.now())));
     }
-    throw new PassgrantError("approval_timeout", "Timed out waiting for human approval", 408);
   }
 
-  private async waitViaSse(eventsUrl: string, timeoutMs = 300_000): Promise<string> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+  private async waitViaSse(url: string, scope: RequestScope): Promise<string> {
+    const resp = await scope.run(() => this.sendSignedRequest(
+      url, "GET", undefined, { Accept: "text/event-stream" }, scope.signal,
+    ));
+    if (!resp.ok || !resp.body) {
+      void resp.body?.cancel().catch(() => {});
+      throw new PassgrantError("approval_sse_failed", `Approval SSE failed (${resp.status})`, resp.status);
+    }
+    const reader = resp.body.getReader();
     try {
-      const { proof } = await createDpopProof({
-        keyPair: this.keyPair,
-        method: "GET",
-        url: eventsUrl,
-      });
-      const resp = await this.fetchImpl(eventsUrl, {
-        method: "GET",
-        headers: {
-          "X-Passgrant-Mandate": encodeMandateChainHeader(this.chain),
-          DPoP: proof,
-          Accept: "text/event-stream",
-        },
-        signal: controller.signal,
-      });
-      if (!resp.ok || !resp.body) {
-        throw new PassgrantError("approval_sse_failed", `Approval SSE failed (${resp.status})`, resp.status);
-      }
-
-      const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
-
       while (true) {
-        const { done, value } = await reader.read();
+        const { done, value } = await scope.run(() => reader.read());
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
-        const events = buffer.split("\n\n");
+        const events = buffer.split(/\r?\n\r?\n/);
         buffer = events.pop() ?? "";
-        for (const rawEvent of events) {
-          const dataLine = rawEvent
-            .split("\n")
-            .find((line) => line.startsWith("data:"));
-          if (!dataLine) continue;
-          const payload = JSON.parse(dataLine.slice(5).trim()) as {
-            status: string;
-            approvalProof?: string;
-          };
-          if (payload.status === "approved" && payload.approvalProof) {
-            return payload.approvalProof;
-          }
-          if (payload.status === "rejected") {
-            throw new PassgrantError("approval_rejected", "Human approver rejected the action", 403);
-          }
-          if (payload.status === "expired") {
-            throw new PassgrantError("approval_expired", "Approval request expired", 410);
-          }
+        for (const event of events) {
+          const line = event.split("\n").find((line) => line.startsWith("data:"));
+          if (!line) continue;
+          const proof = decision(JSON.parse(line.slice(5)));
+          if (proof) return proof;
         }
       }
       throw new PassgrantError("approval_stream_closed", "SSE stream closed before decision", 410);
     } finally {
-      clearTimeout(timer);
+      void reader.cancel().catch(() => {});
+      reader.releaseLock();
     }
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function decision(data: { status: string; approvalProof?: string }): string | undefined {
+  if (data.status === "rejected") {
+    throw new PassgrantError("approval_rejected", "Human approver rejected the action", 403);
+  }
+  if (data.status === "expired") {
+    throw new PassgrantError("approval_expired", "Approval request expired", 410);
+  }
+  if (data.status === "approved") return data.approvalProof;
+}
+
+/** Only one deadline timer and one active operation per fetch. */
+class RequestScope {
+  private readonly controller = new AbortController();
+  readonly signal = this.controller.signal;
+  private readonly deadline: number;
+  private approval = Infinity;
+  private expiry = Infinity;
+  private timer?: ReturnType<typeof setTimeout>;
+  private readonly abort = () => this.controller.abort(this.parent?.reason);
+
+  constructor(private readonly parent?: AbortSignal, timeout?: number) {
+    parent?.throwIfAborted();
+    this.deadline = timeout === undefined ? Infinity : Date.now() + timeout;
+    parent?.addEventListener("abort", this.abort, { once: true });
+    this.schedule();
+  }
+
+  startApproval(ms: number) {
+    this.approval = Date.now() + ms;
+    this.schedule();
+  }
+
+  setExpiry(seconds: number) {
+    if (Number.isFinite(seconds)) this.expiry = seconds * 1000;
+    this.schedule();
+  }
+
+  finishApproval() {
+    this.check();
+    this.approval = this.expiry = Infinity;
+    this.schedule();
+  }
+
+  private schedule() {
+    clearTimeout(this.timer);
+    const end = Math.min(this.deadline, this.approval, this.expiry);
+    if (end === Infinity || this.signal.aborted) return;
+    const remaining = end - Date.now();
+    if (remaining > 0) {
+      this.timer = setTimeout(() => this.schedule(), Math.min(remaining, 2 ** 31 - 1));
+    } else {
+      this.controller.abort(end === this.expiry
+        ? new PassgrantError("approval_expired", "Approval request expired", 410)
+        : end === this.approval
+          ? new PassgrantError("approval_timeout", "Timed out waiting for human approval", 408)
+          : new PassgrantError("request_timeout", "Request timed out", 408));
+    }
+  }
+
+  check() {
+    if (Date.now() >= Math.min(this.deadline, this.approval, this.expiry)) this.schedule();
+    this.signal.throwIfAborted();
+  }
+
+  // A callback, custom fetch or stream may ignore the signal.
+  async run<T>(start: () => T | Promise<T>): Promise<T> {
+    this.check();
+    let stop!: () => void;
+    const aborted = new Promise<never>((_, reject) => {
+      stop = () => reject(this.signal.reason);
+      this.signal.addEventListener("abort", stop, { once: true });
+    });
+    try {
+      return await Promise.race([aborted, Promise.resolve().then(() => {
+        this.check();
+        return start();
+      })]);
+    } finally {
+      this.signal.removeEventListener("abort", stop);
+      this.check();
+    }
+  }
+
+  dispose() {
+    clearTimeout(this.timer);
+    this.parent?.removeEventListener("abort", this.abort);
+  }
 }
