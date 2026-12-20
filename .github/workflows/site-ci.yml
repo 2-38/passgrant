@@ -1,0 +1,118 @@
+name: Site CI & Provenance Manifest
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/site/**"
+      - ".github/workflows/site-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "apps/site/**"
+      - ".github/workflows/site-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  site-verify:
+    name: Site Build, Typecheck, Audit, Unit & WebAuthn E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/site
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/site/package-lock.json
+
+      - name: Install apps/site dependencies
+        run: npm ci
+
+      - name: Audit npm dependencies (0 vulnerabilities required)
+        run: npm audit
+
+      - name: Verify zero external runtime dependencies
+        run: |
+          node -e '
+          const fs = require("fs");
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          const deps = Object.keys(pkg.dependencies || {});
+          if (deps.length !== 0) {
+            throw new Error(`apps/site must have 0 runtime deps, got: ${deps.join(",")}`);
+          }
+          console.log("apps/site zero runtime dependencies verified.");
+          '
+
+      - name: Build assets, typecheck & run unit/Worker tests
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+        run: npm run check
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright real-browser CDP WebAuthn E2E
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+        run: npm run test:e2e
+
+      - name: Upload deterministic build-manifest.json
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-build-manifest
+          path: apps/site/dist/build-manifest.json
+          retention-days: 14
+
+  publish-site-manifest:
+    name: Publish Immutable Site Build Manifest Release
+    needs: [site-verify]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download build-manifest.json
+        uses: actions/download-artifact@v4
+        with:
+          name: site-build-manifest
+          path: manifest-release
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: manifest-release
+        run: |
+          sha256sum build-manifest.json > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            manifest-release/build-manifest.json
+            manifest-release/SHA256SUMS.txt
+
+      - name: Compute short commit tag
+        id: tag
+        run: echo "name=site-build-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release for site build manifest
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: "Site Build Manifest (${{ steps.tag.outputs.name }})"
+          make_latest: "false"
+          files: |
+            manifest-release/build-manifest.json
+            manifest-release/SHA256SUMS.txt

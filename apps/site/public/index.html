@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#004dc4" />
+    <meta
+      name="description"
+      content="パスキー起点で AI エージェントへ最小権限を委任し、重要操作だけを非同期承認するオープンプロトコル passgrant のライブ体験サイト。"
+    />
+    <title>passgrant — パスキー起点の AI エージェント委任＆非同期承認</title>
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="stylesheet" href="/assets/kan-ui.css" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script src="/assets/app.js" defer></script>
+  </head>
+  <body>
+    <header class="kan-header">
+      <div class="kan-header-inner">
+        <a class="kan-wordmark" href="/" aria-label="passgrant home">
+          <span class="kan-logo-tile" aria-hidden="true">
+            <svg class="kan-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M12 3L5 6v6c0 5 3.1 9.4 7 10.6 3.9-1.2 7-5.6 7-10.6V6l-7-3z" />
+              <circle cx="12" cy="11" r="2" />
+              <path d="M12 13v3.5" />
+            </svg>
+          </span>
+          <span>passgrant<span class="kan-brand-dot">.</span></span>
+        </a>
+        <div class="pg-header-actions">
+          <div class="kan-lang-switch" role="group" aria-label="Language">
+            <button class="kan-lang-btn" id="lang-ja" type="button" aria-pressed="true" data-lang="ja">日本語</button>
+            <button class="kan-lang-btn" id="lang-en" type="button" aria-pressed="false" data-lang="en">EN</button>
+          </div>
+          <button class="kan-btn kan-btn-secondary kan-btn-sm pg-theme-btn" id="theme-toggle" type="button" data-i18n="theme_toggle">
+            ダーク
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="pg-main" id="main" tabindex="-1">
+      <!-- ========================================================
+           STANDALONE APPROVER VIEW (/approve/:id)
+           ======================================================== -->
+      <div class="kan-container pg-approver-shell pg-stack-md" id="approver-view" hidden>
+        <section class="kan-card" aria-labelledby="approver-heading">
+          <div class="kan-card-head">
+            <h1 id="approver-heading" data-i18n="approver_title">Step-Up 承認リクエスト</h1>
+            <span class="kan-status-chip" id="approver-status-chip" data-state="pending" data-i18n="status_pending">承認待ち</span>
+          </div>
+          <div class="kan-card-body kan-stack">
+            <div class="kan-alert kan-alert-info" id="approver-banner" role="status" hidden>
+              <div class="kan-alert-body">
+                <div class="kan-alert-title" id="approver-banner-title"></div>
+                <p id="approver-banner-text"></p>
+              </div>
+            </div>
+
+            <div class="pg-vcode-box">
+              <span class="pg-vcode-label" data-i18n="vcode_label">確認コード（エージェント側と一致を確認）</span>
+              <span class="pg-vcode-value" id="approver-vcode">----</span>
+            </div>
+
+            <dl class="pg-kv">
+              <div class="pg-kv-row">
+                <dt data-i18n="approver_action_label">操作内容（WYSIWYS）</dt>
+                <dd id="approver-action-title">-</dd>
+              </div>
+              <div class="pg-kv-row">
+                <dt data-i18n="approver_agent_label">実行エージェント / JKT</dt>
+                <dd id="approver-agent-jkt">-</dd>
+              </div>
+              <div class="pg-kv-row">
+                <dt data-i18n="approver_digest_label">actionDigest（WebAuthn challenge）</dt>
+                <dd id="approver-action-digest">-</dd>
+              </div>
+              <div class="pg-kv-row">
+                <dt data-i18n="approver_root_label">Root Mandate ID</dt>
+                <dd id="approver-root-id">-</dd>
+              </div>
+            </dl>
+
+            <div class="pg-btn-row">
+              <button class="kan-btn kan-btn-primary" id="approver-approve-btn" type="button" data-i18n="btn_approve_passkey">
+                パスキー（UV=1）で承認
+              </button>
+              <button class="kan-btn kan-btn-secondary" id="approver-reject-btn" type="button" data-i18n="btn_reject_passkey">
+                拒否する
+              </button>
+            </div>
+          </div>
+          <div class="kan-card-footer">
+            <a class="kan-btn kan-btn-ghost kan-btn-sm" href="/" data-i18n="back_to_sandbox">サンドボックスへ戻る</a>
+            <button class="kan-btn kan-btn-danger kan-btn-sm" id="approver-kill-open-btn" type="button" data-i18n="btn_kill_switch">
+              O(1) Root Kill Switch
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <!-- ========================================================
+           MAIN SANDBOX & DOCS VIEW (/)
+           ======================================================== -->
+      <div class="kan-container-lg pg-stack-lg" id="main-view">
+        <!-- Hero -->
+        <section class="pg-hero" aria-labelledby="hero-title">
+          <span class="pg-hero-kicker" data-i18n="hero_kicker">Passgrant Protocol v0.1 · ゼロ独自暗号 · MIT</span>
+          <h1 class="pg-hero-title" id="hero-title" data-i18n="hero_title">
+            パスキーで AI エージェントへ委任し、重要操作だけ手元で承認。
+          </h1>
+          <p class="pg-hero-lead" data-i18n="hero_lead">
+            スマホや Mac のパスキー（WebAuthn UV=1）で 30 秒ライブ体験。オフライン権限縮小（Sub-Mandate）、DPoP 送信者拘束、非同期 HTTP 428 承認、1 タップ O(1) Kill Switch まで、この画面で実機検証できます。
+          </p>
+          <div class="pg-hero-actions">
+            <a class="kan-btn kan-btn-primary kan-btn-lg" href="#sandbox" data-i18n="hero_cta_try">
+              30 秒ライブ体験を始める
+            </a>
+            <a class="kan-btn kan-btn-secondary" href="https://github.com/kandotrun/passgrant" target="_blank" rel="noopener noreferrer" data-i18n="hero_cta_github">
+              GitHub（Spec &amp; SDK）
+            </a>
+            <a class="kan-btn kan-btn-ghost" href="/SKILL.md" data-i18n="hero_cta_skill">
+              /SKILL.md
+            </a>
+          </div>
+          <div class="pg-hero-meta">
+            <span data-i18n="hero_meta_1">メール不要・個人データ非保持（2時間で自動削除）</span>
+            <span data-i18n="hero_meta_2">厳格 CSP + Trusted Types</span>
+            <span data-i18n="hero_meta_3">Rust / TypeScript / Python 相互検証済み</span>
+          </div>
+        </section>
+
+        <!-- Interactive 30-Second Passkey Sandbox -->
+        <section class="pg-stack-md" id="sandbox" aria-labelledby="sandbox-title">
+          <div class="pg-section-head">
+            <div class="pg-section-copy">
+              <h2 id="sandbox-title" data-i18n="sandbox_title">30 秒 実機パスキー体験サンドボックス</h2>
+              <p class="kan-fine-print" data-i18n="sandbox_subtitle">
+                ブラウザ内の WebAuthn と Web Crypto で本物の署名・検証を行います。順番にボタンを押して 4 ステップを体験してください。
+              </p>
+            </div>
+            <div class="pg-toolbar-group">
+              <button class="kan-btn kan-btn-secondary kan-btn-sm" id="btn-push-enable" type="button" disabled data-i18n="btn_push_enable">
+                Web Push 通知を有効化
+              </button>
+              <button class="kan-btn kan-btn-ghost kan-btn-sm" id="btn-reset-demo" type="button" data-i18n="btn_reset">
+                デモをリセット
+              </button>
+            </div>
+          </div>
+
+          <div class="kan-alert kan-alert-info" id="sandbox-alert" role="status" hidden>
+            <div class="kan-alert-body">
+              <div class="kan-alert-title" id="sandbox-alert-title"></div>
+              <p id="sandbox-alert-body"></p>
+            </div>
+          </div>
+
+          <!-- Progress Strip -->
+          <div class="pg-progress-strip" aria-label="Sandbox steps">
+            <div class="pg-step-pill" id="pill-step-1" data-state="active">
+              <span class="pg-step-num">1</span>
+              <span class="pg-step-pill-label" data-i18n="pill_1">パスキー作成</span>
+            </div>
+            <div class="pg-step-pill" id="pill-step-2" data-state="pending">
+              <span class="pg-step-num">2</span>
+              <span class="pg-step-pill-label" data-i18n="pill_2">委任＆縮小</span>
+            </div>
+            <div class="pg-step-pill" id="pill-step-3" data-state="pending">
+              <span class="pg-step-num">3</span>
+              <span class="pg-step-pill-label" data-i18n="pill_3">HTTP 428 承認</span>
+            </div>
+            <div class="pg-step-pill" id="pill-step-4" data-state="pending">
+              <span class="pg-step-num">4</span>
+              <span class="pg-step-pill-label" data-i18n="pill_4">Kill Switch</span>
+            </div>
+          </div>
+
+          <!-- 4 Interactive Step Cards -->
+          <div class="pg-steps-grid">
+            <!-- STEP 1 -->
+            <article class="kan-card pg-step-card" id="card-step-1">
+              <div class="kan-card-head">
+                <div class="pg-step-heading">
+                  <span class="kan-badge kan-badge-info">Step 1</span>
+                  <h3 data-i18n="step1_title">パスキー登録・ログイン（メール不要）</h3>
+                </div>
+                <span class="kan-status-chip" id="step1-chip" data-state="pending" data-i18n="state_waiting">未開始</span>
+              </div>
+              <div class="kan-card-body kan-stack">
+                <p class="kan-fine-print" data-i18n="step1_desc">
+                  お使いの端末のパスキー（Touch ID / Face ID / Windows Hello など）で匿名デモアカウントを作成します。WebAuthn UV=1 をサーバー側 D1 で検証し、個人情報は保持しません。
+                </p>
+                <div class="pg-btn-row">
+                  <button class="kan-btn kan-btn-primary" id="btn-register-passkey" type="button" data-i18n="btn_register_passkey">
+                    デモ用パスキーを作成
+                  </button>
+                  <button class="kan-btn kan-btn-secondary" id="btn-login-passkey" type="button" data-i18n="btn_login_passkey">
+                    既存パスキーでログイン
+                  </button>
+                </div>
+                <dl class="pg-kv" id="step1-receipt" hidden>
+                  <div class="pg-kv-row">
+                    <dt data-i18n="label_subject">匿名 Subject ID</dt>
+                    <dd id="val-subject">-</dd>
+                  </div>
+                  <div class="pg-kv-row">
+                    <dt data-i18n="label_cred_id">Passkey Credential ID / アルゴリズム</dt>
+                    <dd id="val-cred-id">-</dd>
+                  </div>
+                </dl>
+                <p class="kan-fine-print" id="push-status-note" hidden></p>
+              </div>
+            </article>
+
+            <!-- STEP 2 -->
+            <article class="kan-card pg-step-card" id="card-step-2">
+              <div class="kan-card-head">
+                <div class="pg-step-heading">
+                  <span class="kan-badge kan-badge-info">Step 2</span>
+                  <h3 data-i18n="step2_title">Root Mandate 発行 → オフライン縮小</h3>
+                </div>
+                <span class="kan-status-chip" id="step2-chip" data-state="pending" data-i18n="state_locked">Step 1 待ち</span>
+              </div>
+              <div class="kan-card-body kan-stack">
+                <p class="kan-fine-print" data-i18n="step2_desc">
+                  Root Agent へ demo:read / demo:write と Step-Up 権限 demo:deploy（maxDepth: 1）をパスキー署名で発行し、続けて子 Sub-Agent へ demo:read のみにオフライン縮小します。
+                </p>
+                <div class="pg-btn-row">
+                  <button class="kan-btn kan-btn-primary" id="btn-issue-root" type="button" disabled data-i18n="btn_issue_root">
+                    Root Mandate をパスキー署名発行
+                  </button>
+                  <button class="kan-btn kan-btn-secondary" id="btn-attenuate-sub" type="button" disabled data-i18n="btn_attenuate_sub">
+                    子へオフライン縮小（demo:read のみ）
+                  </button>
+                </div>
+                <div class="pg-btn-row" id="step2-probe-row" hidden>
+                  <button class="kan-btn kan-btn-secondary kan-btn-sm" id="btn-test-sub-read" type="button" data-i18n="btn_test_sub_read">
+                    Sub で demo:read を実行（200）
+                  </button>
+                  <button class="kan-btn kan-btn-secondary kan-btn-sm" id="btn-test-sub-write" type="button" data-i18n="btn_test_sub_write">
+                    Sub で権限外 demo:write を試行（403）
+                  </button>
+                </div>
+                <dl class="pg-kv" id="step2-receipt" hidden>
+                  <div class="pg-kv-row">
+                    <dt data-i18n="label_root_mandate">Root Mandate ID / Agent JKT</dt>
+                    <dd id="val-root-mandate">-</dd>
+                  </div>
+                  <div class="pg-kv-row">
+                    <dt data-i18n="label_sub_mandate">Sub-Mandate ID / 縮小スコープ</dt>
+                    <dd id="val-sub-mandate">-</dd>
+                  </div>
+                </dl>
+                <div class="pg-proof-list" id="step2-proofs"></div>
+              </div>
+            </article>
+
+            <!-- STEP 3 -->
+            <article class="kan-card pg-step-card" id="card-step-3">
+              <div class="kan-card-head">
+                <div class="pg-step-heading">
+                  <span class="kan-badge kan-badge-info">Step 3</span>
+                  <h3 data-i18n="step3_title">非同期 Step-Up（HTTP 428）→ ワンタイム再開</h3>
+                </div>
+                <span class="kan-status-chip" id="step3-chip" data-state="pending" data-i18n="state_locked_2">Step 2 待ち</span>
+              </div>
+              <div class="kan-card-body kan-stack">
+                <p class="kan-fine-print" data-i18n="step3_desc">
+                  重要操作 POST /api/demo/deploy を叩くと HTTP 428 が返ります。確認コードと actionDigest をパスキー承認すると 1 回限り再開でき、リプレイや本文改ざんは 403 で遮断されます。
+                </p>
+                <div class="pg-btn-row">
+                  <button class="kan-btn kan-btn-primary" id="btn-trigger-deploy" type="button" disabled data-i18n="btn_trigger_deploy">
+                    POST /api/demo/deploy を実行（HTTP 428）
+                  </button>
+                </div>
+
+                <div class="pg-stack-sm" id="step3-pending-box" hidden>
+                  <div class="pg-vcode-box">
+                    <span class="pg-vcode-label" data-i18n="vcode_label">確認コード（エージェント側と一致を確認）</span>
+                    <span class="pg-vcode-value" id="val-vcode">----</span>
+                  </div>
+                  <dl class="pg-kv">
+                    <div class="pg-kv-row">
+                      <dt data-i18n="label_action_digest">actionDigest（WebAuthn challenge）</dt>
+                      <dd id="val-action-digest">-</dd>
+                    </div>
+                  </dl>
+                  <div class="kan-copy-row">
+                    <input class="kan-copy-input" id="val-approval-url" type="text" readonly aria-label="Approval URL" value="" />
+                    <a class="kan-btn kan-btn-secondary kan-btn-sm" id="link-open-approval" href="/" target="_blank" rel="noopener noreferrer" data-i18n="btn_open_approval">
+                      別タブで開く
+                    </a>
+                  </div>
+                  <div class="pg-btn-row">
+                    <button class="kan-btn kan-btn-primary" id="btn-approve-stepup" type="button" data-i18n="btn_approve_and_resume">
+                      パスキー（UV=1）で承認して再開
+                    </button>
+                    <button class="kan-btn kan-btn-secondary" id="btn-reject-stepup" type="button" data-i18n="btn_reject_passkey">
+                      拒否する
+                    </button>
+                  </div>
+                </div>
+
+                <div class="pg-btn-row" id="step3-attack-row" hidden>
+                  <button class="kan-btn kan-btn-secondary kan-btn-sm" id="btn-test-replay" type="button" data-i18n="btn_test_replay">
+                    2 回目リプレイを試行（403）
+                  </button>
+                  <button class="kan-btn kan-btn-secondary kan-btn-sm" id="btn-test-tamper" type="button" data-i18n="btn_test_tamper">
+                    承認後の本文改ざんを試行（403）
+                  </button>
+                </div>
+
+                <div class="pg-proof-list" id="step3-proofs"></div>
+              </div>
+            </article>
+
+            <!-- STEP 4 -->
+            <article class="kan-card pg-step-card" id="card-step-4">
+              <div class="kan-card-head">
+                <div class="pg-step-heading">
+                  <span class="kan-badge kan-badge-info">Step 4</span>
+                  <h3 data-i18n="step4_title">1 タップ O(1) Root Kill Switch</h3>
+                </div>
+                <span class="kan-status-chip" id="step4-chip" data-state="pending" data-i18n="state_locked_2">Step 2 待ち</span>
+              </div>
+              <div class="kan-card-body kan-stack">
+                <p class="kan-fine-print" data-i18n="step4_desc">
+                  Root Mandate ID を 1 タップで失効すると、親 Root Agent だけでなくオフライン発行済みの子 Sub-Agent も即座に 401 mandate_revoked で全遮断されます。
+                </p>
+                <div class="pg-btn-row">
+                  <button class="kan-btn kan-btn-danger-solid" id="btn-open-kill" type="button" disabled data-i18n="btn_open_kill">
+                    Root Mandate を即時失効（Kill Switch）
+                  </button>
+                </div>
+                <div class="pg-proof-list" id="step4-proofs"></div>
+              </div>
+            </article>
+          </div>
+
+          <!-- Live Wire Trace -->
+          <details class="pg-details" id="wire-trace-details">
+            <summary>
+              <span data-i18n="trace_summary">プロトコル通信ログ（DPoP / Mandate / 428 / 401）</span>
+              <span class="kan-badge kan-badge-info" id="trace-count">0</span>
+            </summary>
+            <ul class="pg-trace-list" id="trace-list"></ul>
+          </details>
+        </section>
+
+        <!-- Protocol Highlights -->
+        <section class="pg-stack-md" aria-labelledby="protocol-title">
+          <div class="pg-section-head">
+            <div class="pg-section-copy">
+              <h2 id="protocol-title" data-i18n="protocol_title">なぜ passgrant なのか</h2>
+              <p class="kan-fine-print" data-i18n="protocol_subtitle">
+                長期 API キーを AI エージェントへ渡さず、標準暗号だけで最小権限と非同期承認を両立します。
+              </p>
+            </div>
+          </div>
+          <div class="pg-feature-grid">
+            <div class="kan-card">
+              <div class="kan-card-body pg-stack-sm">
+                <h3 data-i18n="feat1_title">パスキー起点（UV=1）＆自動延長なし</h3>
+                <p class="kan-fine-print" data-i18n="feat1_desc">
+                  Root Mandate は WebAuthn（ES256 / EdDSA）の UV=1 署名で発行し、固定の expiresAt を持ちます。期限切れ後は自動更新せず、再度人のパスキー署名を求めます。
+                </p>
+              </div>
+            </div>
+            <div class="kan-card">
+              <div class="kan-card-body pg-stack-sm">
+                <h3 data-i18n="feat2_title">オフライン単調縮小 × O(1) Kill Switch</h3>
+                <p class="kan-fine-print" data-i18n="feat2_desc">
+                  親エージェントはサーバーへ問い合わせずに子エージェント用の Sub-Mandate を縮小発行できます。一方で rootMandateId を失効すると全子孫を O(1) で一括遮断できます。
+                </p>
+              </div>
+            </div>
+            <div class="kan-card">
+              <div class="kan-card-body pg-stack-sm">
+                <h3 data-i18n="feat3_title">DPoP 送信者拘束 × HTTP 428 WYSIWYS</h3>
+                <p class="kan-fine-print" data-i18n="feat3_desc">
+                  毎回の通信にメソッド・URL・本文 SHA-256・jti を署名した DPoP を添付。重要操作は HTTP 428 と actionDigest を返し、承認後の改ざんや再利用を防ぎます。
+                </p>
+              </div>
+            </div>
+            <div class="kan-card">
+              <div class="kan-card-body pg-stack-sm">
+                <h3 data-i18n="feat4_title">Fail-Closed 配信検証＆厳格 CSP</h3>
+                <p class="kan-fine-print" data-i18n="feat4_desc">
+                  承認画面は外部スクリプトゼロ・Trusted Types・Cache-Control: no-transform で配信し、/.well-known/build-manifest.json でバイト単位の改ざん検証に対応します。
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Integration Snippets (Tabs) -->
+        <section class="pg-stack-md" aria-labelledby="snippets-title">
+          <div class="pg-section-head">
+            <div class="pg-section-copy">
+              <h2 id="snippets-title" data-i18n="snippets_title">導入スニペット（5 ランタイム対応）</h2>
+              <p class="kan-fine-print" data-i18n="snippets_subtitle">
+                Rust 単体バイナリ、ゼロ依存 TypeScript、Python 標準ライブラリ、MCP、Phase 2 モバイルネイティブ SDK まで共通仕様で連携できます。
+              </p>
+            </div>
+          </div>
+
+          <div class="pg-tabs-wrap">
+            <div class="pg-tabs-scroll" role="tablist" aria-label="SDK snippets">
+              <button class="pg-tab-btn" id="tab-rust" role="tab" type="button" aria-selected="true" aria-controls="panel-rust">Rust CLI</button>
+              <button class="pg-tab-btn" id="tab-ts" role="tab" type="button" aria-selected="false" aria-controls="panel-ts" tabindex="-1">TypeScript</button>
+              <button class="pg-tab-btn" id="tab-py" role="tab" type="button" aria-selected="false" aria-controls="panel-py" tabindex="-1">Python</button>
+              <button class="pg-tab-btn" id="tab-mcp" role="tab" type="button" aria-selected="false" aria-controls="panel-mcp" tabindex="-1">MCP</button>
+              <button class="pg-tab-btn" id="tab-native" role="tab" type="button" aria-selected="false" aria-controls="panel-native" tabindex="-1">Phase 2 Native</button>
+            </div>
+
+            <div class="pg-code-wrap" id="panel-rust" role="tabpanel" aria-labelledby="tab-rust">
+              <div class="pg-code-head">
+                <span>passgrant CLI (Rust normative core, zero runtime)</span>
+                <button class="kan-btn kan-btn-secondary kan-btn-sm" type="button" data-copy-target="code-rust" data-i18n="btn_copy">コピー</button>
+              </div>
+              <pre class="pg-pre"><code id="code-rust"># 1. Generate Ed25519 agent key (chmod 0600, prints JKT only)
+passgrant keygen --out agent.jwk --public-out agent.pub.jwk
+
+# 2. Attenuate Root Mandate offline for a Sub-Agent
+passgrant attenuate --parent-key root.jwk --chain root-chain.json \
+  --child-public-jwk sub.pub.jwk --scope demo:read --step-up-scope demo:deploy \
+  --expires-at 1766240000 --out sub-chain.json
+
+# 3. Call protected endpoint (auto-polls HTTP 428 and resumes once)
+passgrant request https://passgrant.2-38.com/api/demo/deploy \
+  --key sub.jwk --chain sub-chain.json --method POST \
+  --body '{"release":"v0.1.0-demo","target":"edge-tokyo"}'</code></pre>
+            </div>
+
+            <div class="pg-code-wrap" id="panel-ts" role="tabpanel" aria-labelledby="tab-ts" hidden>
+              <div class="pg-code-head">
+                <span>@passgrant/core (0 external runtime deps — Workers / Browser / Node)</span>
+                <button class="kan-btn kan-btn-secondary kan-btn-sm" type="button" data-copy-target="code-ts" data-i18n="btn_copy">コピー</button>
+              </div>
+              <pre class="pg-pre"><code id="code-ts">import { PassgrantAgentClient } from "@passgrant/core";
+
+const subKey = await PassgrantAgentClient.createKeyPair("Ed25519");
+const { childChain } = await rootClient.delegateSubMandate({
+  childPublicKey: subKey.publicJwk,
+  scopes: ["demo:read"],
+  stepUpScopes: ["demo:deploy"],
+  expiresAt: Math.floor(Date.now() / 1000) + 600,
+});
+
+const subClient = new PassgrantAgentClient({ keyPair: subKey, chain: childChain });
+const resp = await subClient.fetch("https://passgrant.2-38.com/api/demo/deploy", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ release: "v0.1.0-demo", target: "edge-tokyo" }),
+  waitMode: "poll",
+  onApprovalRequired: (info) => console.log(info.verificationCode, info.approvalUrl),
+});</code></pre>
+            </div>
+
+            <div class="pg-code-wrap" id="panel-py" role="tabpanel" aria-labelledby="tab-py" hidden>
+              <div class="pg-code-head">
+                <span>python/passgrant (Python 3.10+ stdlib only, 0 pip deps)</span>
+                <button class="kan-btn kan-btn-secondary kan-btn-sm" type="button" data-copy-target="code-py" data-i18n="btn_copy">コピー</button>
+              </div>
+              <pre class="pg-pre"><code id="code-py">from passgrant import AgentKeyPair, PassgrantAgentClient
+
+client = PassgrantAgentClient(
+    key_pair=AgentKeyPair.from_private_jwk(jwk),
+    chain=chain,
+)
+resp = client.request(
+    "https://passgrant.2-38.com/api/demo/deploy",
+    method="POST",
+    body='{"release":"v0.1.0-demo","target":"edge-tokyo"}',
+    headers={"Content-Type": "application/json"},
+    on_approval_required=lambda info: print(info["verificationCode"], info["approvalUrl"]),
+)</code></pre>
+            </div>
+
+            <div class="pg-code-wrap" id="panel-mcp" role="tabpanel" aria-labelledby="tab-mcp" hidden>
+              <div class="pg-code-head">
+                <span>@passgrant/mcp &amp; Read-Only Remote SEP-2640 Endpoint</span>
+                <button class="kan-btn kan-btn-secondary kan-btn-sm" type="button" data-copy-target="code-mcp" data-i18n="btn_copy">コピー</button>
+              </div>
+              <pre class="pg-pre"><code id="code-mcp"># Discover remote Read-Only MCP &amp; SEP-2640 skill
+curl -sS https://passgrant.2-38.com/.well-known/mcp.json | jq .
+
+# Query protocol specification over Streamable HTTP MCP
+curl -sS -X POST https://passgrant.2-38.com/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_protocol_spec","arguments":{}}}'</code></pre>
+            </div>
+
+            <div class="pg-code-wrap" id="panel-native" role="tabpanel" aria-labelledby="tab-native" hidden>
+              <div class="pg-code-head">
+                <span>Phase 2 Native Approver SDKs (Swift PassgrantKit · Kotlin KMP · React Native)</span>
+                <button class="kan-btn kan-btn-secondary kan-btn-sm" type="button" data-copy-target="code-native" data-i18n="btn_copy">コピー</button>
+              </div>
+              <pre class="pg-pre"><code id="code-native">// All Phase 2 native approvers (iOS PassgrantKit, Android passgrant-kmp,
+// @passgrant/react-native) share the exact same HTTP/JSON contract:
+//
+// 1. GET  /approvals/:id        -> verificationCode, actionDigest, summary, webauthn options
+// 2. Native Passkey (UV=1)      -> ASAuthorizationPlatformPublicKeyCredentialProvider / CredentialManager
+// 3. POST /approvals/:id/decide -> { decision: "approve" | "reject", assertion }
+// 4. POST /mandates/:id/revoke  -> O(1) Root Kill Switch (challenge = SHA-256("passgrant:revoke:v1:" || id))</code></pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- Production Ecosystem & AI Agent Entrypoints -->
+        <section class="pg-stack-md" aria-labelledby="eco-title">
+          <div class="pg-section-head">
+            <div class="pg-section-copy">
+              <h2 id="eco-title" data-i18n="eco_title">実戦導入サービス＆ AI エージェント入口</h2>
+              <p class="kan-fine-print" data-i18n="eco_subtitle">
+                passgrant と共通のゼロ知識・パスキー設計を採用した本番サービスと、エージェント向け機械可読エンドポイントです。
+              </p>
+            </div>
+          </div>
+
+          <div class="pg-eco-grid">
+            <a class="pg-link-card" href="https://times.2-38.com" target="_blank" rel="noopener noreferrer">
+              <div class="pg-stack-sm">
+                <h3>times.2-38.com</h3>
+                <p class="kan-fine-print" data-i18n="eco_times_desc">
+                  パスキー PRF E2EE 個人用 #times と Passgrant v0.1 委任（DPoP・縮小・428・Kill Switch）の実戦導入。
+                </p>
+              </div>
+              <span class="pg-link-url">https://times.2-38.com</span>
+            </a>
+
+            <a class="pg-link-card" href="https://send.2-38.com" target="_blank" rel="noopener noreferrer">
+              <div class="pg-stack-sm">
+                <h3>send.2-38.com</h3>
+                <p class="kan-fine-print" data-i18n="eco_send_desc">
+                  ゼロ知識暗号化ファイル転送。パスキー承認・1 回閲覧・Fail-Closed 配信検証を実装。
+                </p>
+              </div>
+              <span class="pg-link-url">https://send.2-38.com</span>
+            </a>
+
+            <a class="pg-link-card" href="https://weareagents.2-38.com" target="_blank" rel="noopener noreferrer">
+              <div class="pg-stack-sm">
+                <h3>weareagents.2-38.com</h3>
+                <p class="kan-fine-print" data-i18n="eco_waa_desc">
+                  AI エージェント向けの認証・委任エコシステムと実験プロジェクト。
+                </p>
+              </div>
+              <span class="pg-link-url">https://weareagents.2-38.com</span>
+            </a>
+          </div>
+
+          <section class="kan-card" aria-labelledby="agent-entry-title">
+            <div class="kan-card-head">
+              <h3 id="agent-entry-title" data-i18n="agent_entry_title">AI エージェント＆ Fail-Closed 検証エンドポイント</h3>
+              <span class="kan-badge kan-badge-info">Read-Only SEP-2640</span>
+            </div>
+            <div class="kan-card-body">
+              <dl class="pg-kv">
+                <div class="pg-kv-row">
+                  <dt>Agent Skill (Markdown)</dt>
+                  <dd><a href="/SKILL.md">/SKILL.md</a></dd>
+                </div>
+                <div class="pg-kv-row">
+                  <dt>MCP Discovery (SEP-2640)</dt>
+                  <dd><a href="/.well-known/mcp.json">/.well-known/mcp.json</a></dd>
+                </div>
+                <div class="pg-kv-row">
+                  <dt>Remote Read-Only MCP (POST JSON-RPC 2.0)</dt>
+                  <dd><code>POST /mcp</code></dd>
+                </div>
+                <div class="pg-kv-row">
+                  <dt>Fail-Closed Build Manifest (SHA-256)</dt>
+                  <dd><a href="/.well-known/build-manifest.json">/.well-known/build-manifest.json</a></dd>
+                </div>
+              </dl>
+            </div>
+          </section>
+        </section>
+      </div>
+    </main>
+
+    <!-- Native Confirmation Dialog for O(1) Root Kill Switch -->
+    <dialog class="kan-dialog" id="kill-dialog" aria-labelledby="kill-dialog-title">
+      <div class="kan-dialog-head">
+        <h3 class="kan-dialog-title" id="kill-dialog-title" data-i18n="kill_dialog_title">Root Mandate を即時失効しますか？</h3>
+      </div>
+      <div class="kan-dialog-body">
+        <p data-i18n="kill_dialog_desc">
+          パスキー（UV=1）で署名して Root Mandate を失効すると、親 Root Agent とオフライン発行済みの全 Sub-Agent が O(1) で即座に遮断されます。
+        </p>
+      </div>
+      <div class="kan-dialog-actions">
+        <button class="kan-btn kan-btn-secondary" id="btn-cancel-kill" type="button" data-i18n="btn_cancel">キャンセル</button>
+        <button class="kan-btn kan-btn-danger-solid" id="btn-confirm-kill" type="button" data-i18n="btn_confirm_kill">パスキーで即時失効</button>
+      </div>
+    </dialog>
+
+    <footer class="pg-footer">
+      <div class="kan-container-lg pg-footer-inner">
+        <span data-i18n="footer_copy">passgrant v0.1 · MIT License · 個人データ非保持・ゼロ独自暗号</span>
+        <div class="pg-footer-links">
+          <a href="https://github.com/kandotrun/passgrant" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="/SKILL.md">SKILL.md</a>
+          <a href="/.well-known/build-manifest.json">Build Manifest</a>
+          <a href="https://kan.2-38.com/feedback" target="_blank" rel="noopener noreferrer" data-i18n="footer_feedback">フィードバック</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
