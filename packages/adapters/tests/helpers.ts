@@ -320,7 +320,7 @@ export function createSqliteD1Harness(): {
 /**
  * PostgreSQL query harness that:
  * 1. Records every query + parameter array so tests can assert `$1..$n` parameter binding and PostgreSQL types.
- * 2. Translates PostgreSQL DDL/DML (`TIMESTAMPTZ`, `JSONB`, `to_timestamp($n)`, `$n::jsonb`, `$1..$n`)
+ * 2. Translates PostgreSQL DDL/DML (`TIMESTAMPTZ`, `JSONB`, `to_timestamp($n)`, `$n::text::jsonb`, `$1..$n`)
  *    into real `node:sqlite` execution, returning `Date` objects for `TIMESTAMPTZ` and parsed JS objects
  *    for `JSONB` columns just like `pg` / `postgres.js` / Neon!
  */
@@ -356,7 +356,7 @@ export function createMockPostgresHarness(): {
   } {
     let sql = text
       .replace(/to_timestamp\(\$(\d+)\)/gi, "$$$1")
-      .replace(/\$(\d+)::jsonb/gi, "$$$1")
+      .replace(/\$(\d+)::text::jsonb/gi, "$$$1")
       .replace(/\bTIMESTAMPTZ\b/gi, "INTEGER")
       .replace(/\bJSONB\b/gi, "TEXT")
       .replace(/\bBIGINT\b/gi, "INTEGER");
