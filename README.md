@@ -51,7 +51,27 @@ sequenceDiagram
 
 ---
 
+## Implementation Architecture (Hybrid Core)
+
+passgrant follows a Signal / 1Password-style hybrid implementation model:
+
+- **Normative Rust Core (`crates/passgrant-core`)**: `#![forbid(unsafe_code)]`, audited constant-time RustCrypto (`ed25519-dalek`, `p256`, `sha2`, `hkdf`, `aes-gcm`, `subtle`), and guaranteed memory zeroization (`zeroize` / `ZeroizeOnDrop`) for all private keys, shared secrets, and vault keys. Powers the **standalone native CLI (`crates/passgrant-cli`)**, **WASM bindings (`crates/passgrant-wasm`)**, and **Phase 2 UniFFI / FFI facade (`crates/passgrant-ffi`)**.
+- **Zero-Dependency TypeScript (`@passgrant/core`)**: Ultra-lightweight Web Crypto implementation with **0 external runtime dependencies**, maintained for Cloudflare Workers, browsers, Node.js, Deno, and Bun. Continuously cross-verified 100% against the Rust core in CI.
+- **Pure-Python Fallback (`python/passgrant`)**: Zero-dependency Python 3 standard-library client for environments where native binaries cannot be installed. *Security note:* pure Python arbitrary-precision integer arithmetic does not provide constant-time side-channel guarantees; for production hosts that can run native binaries, prefer the standalone Rust CLI (`passgrant`) or upcoming FFI bindings backed by `passgrant-core`.
+
+---
+
 ## 1-Minute Quickstart
+
+### Standalone Native CLI (Rust — No Node.js or Python Required)
+
+```bash
+cargo build --release -p passgrant-cli
+./target/release/passgrant keygen --out agent.jwk --public-out agent.pub.jwk   # chmod 0600, prints JKT only
+./target/release/passgrant verify-vectors conformance/vectors.json
+./target/release/passgrant request https://api.example.com/api/v1/deployments \
+  --key agent.jwk --chain chain.json --method POST --body '{"release":"v2.6.0"}'
+```
 
 ### Run the Complete 10-Step Reference Demo
 
@@ -133,13 +153,17 @@ resp = client.request(
 
 | Package / Path | Runtime Deps | Purpose |
 | --- | --- | --- |
-| [`@passgrant/core`](./packages/core) | **0** | Mandate chains, Monotonic Attenuation, WebAuthn ES256/EdDSA, DPoP, Step-Up `428`, `PassgrantServer`, `PassgrantAgentClient`, `@passgrant/core/web-push` (VAPID + `aes128gcm`) |
-| [`python/passgrant`](./python/passgrant) | **0** (stdlib) | Pure-Python RFC 8032 Ed25519, JCS, Sub-Mandate attenuation, DPoP, `428` auto-poll client & CLI (`python3 -m passgrant`) |
+| [`crates/passgrant-core`](./crates/passgrant-core) | RustCrypto (`#![forbid(unsafe_code)]`) | Normative Rust core: JCS, JKT, WebAuthn ES256 (DER/raw) & EdDSA, Mandate Chains, Monotonic Attenuation, O(1) Kill Switch, DPoP, Step-Up `428`, PRF Vault, Fail-Closed Provenance, `zeroize` |
+| [`crates/passgrant-cli`](./crates/passgrant-cli) | Standalone native binary | Zero-runtime CLI (`passgrant`): `keygen` (`0600`), `jkt`, `attenuate`, `dpop-sign`, `verify-chain`, `verify-action`, `verify-vectors`, `prf-wrap`/`prf-unwrap`, `request` (auto-428), `verify-manifest` |
+| [`crates/passgrant-wasm`](./crates/passgrant-wasm) | `wasm-bindgen` | Optional `wasm32-unknown-unknown` bindings wrapping `passgrant-core` |
+| [`crates/passgrant-ffi`](./crates/passgrant-ffi) | Safe Rust + UniFFI UDL | Flat value-type & JSON FFI contract facade for Phase 2 Swift (`PassgrantKit`), Kotlin Multiplatform (`passgrant-kmp`), React Native, and Python native bindings |
+| [`@passgrant/core`](./packages/core) | **0** | Lightweight Web Crypto implementation for Workers/Browser/Node: Mandate chains, Monotonic Attenuation, WebAuthn, DPoP, Step-Up `428`, `PassgrantServer`, `PassgrantAgentClient`, `@passgrant/core/web-push` |
+| [`python/passgrant`](./python/passgrant) | **0** (stdlib fallback) | Zero-dep pure-Python fallback client & CLI (`python3 -m passgrant`). Note: Python integer math is not constant-time; prefer Rust CLI / FFI in production native environments |
 | [`@passgrant/approver-web`](./packages/approver-web) | **0** | Drop-in Step-Up Approval PWA (`kan-ui`, strict CSP + Trusted Types, JA/EN, Light/Dark, 1-tap Kill Switch, Web Push SW) |
 | [`@passgrant/mcp`](./packages/mcp) | `@passgrant/core` | One-line MCP server/client Step-Up middleware + untrusted content isolation envelopes |
-| [`@passgrant/prf-vault`](./packages/prf-vault) | **0** | WebAuthn PRF + HKDF-SHA256 + ECDH P-256 + AES-256-GCM zero-knowledge key wrap/unwrap |
+| [`@passgrant/prf-vault`](./packages/prf-vault) | **0** | WebAuthn PRF + HKDF-SHA256 + ECDH P-256 + AES-256-GCM zero-knowledge key wrap/unwrap (100% interoperable with `passgrant-core`) |
 | [`@passgrant/provenance`](./packages/provenance) | **0** | Fail-closed GitHub Release build manifest generator & live HTTPS byte-exact deployment verifier |
-| [`conformance/vectors.json`](./conformance/vectors.json) | — | Deterministic cross-language test vectors verified 100% by both TypeScript and Python test suites |
+| [`conformance/vectors.json`](./conformance/vectors.json) | — | Deterministic cross-language test vectors verified 100% by Rust, TypeScript, and Python |
 | [`sql/0001_init.sql`](./sql/0001_init.sql) | — | Production Cloudflare D1 / SQLite schema |
 | [`skills/passgrant/SKILL.md`](./skills/passgrant/SKILL.md) | — | Concise AI agent skill for integrating and operating passgrant |
 
@@ -159,9 +183,13 @@ resp = client.request(
 ## Verification & Tests
 
 ```bash
-npm run check       # Build + tsc --noEmit + Vitest (20 suites/cases) + Python unittest (17 cases, RFC 8032 & cross-lang interop)
-npm run test:e2e    # Playwright real-browser CDP WebAuthn E2E (375px & 1280px x JA/EN x Light/Dark, CSP & overflow checks)
-npm audit           # 0 vulnerabilities
+cargo test --workspace                                        # Rust normative core, CLI, and FFI test suite
+cargo clippy --workspace --all-targets -- -D warnings         # Strict Rust lint check
+cargo check -p passgrant-wasm --target wasm32-unknown-unknown # WASM target verification
+npm run check                                                 # Build + tsc --noEmit + Vitest + Python unittest
+npm run test:interop                                          # 3-way Rust <-> TypeScript <-> Python cross-verification (including PRF/ECDH)
+npm run test:e2e                                              # Playwright real-browser CDP WebAuthn E2E (375px & 1280px x JA/EN x Light/Dark)
+npm audit                                                     # 0 vulnerabilities
 ```
 
 ---

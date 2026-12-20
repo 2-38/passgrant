@@ -17,6 +17,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:python": "python3 -m unittest discover -s python/tests -v",
+    "test:interop": "node scripts/interop-test.mjs",
     "test:e2e": "playwright test",
     "demo": "node examples/reference-server/dist/demo.js",
     "check": "npm run build && npm run typecheck && npm test && npm run test:python"

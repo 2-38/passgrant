@@ -10,8 +10,43 @@ permissions:
   contents: read
 
 jobs:
+  rust:
+    name: Rust Normative Core, CLI, WASM & FFI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (with wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Rust cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy lints (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Rust workspace unit & conformance tests
+        run: cargo test --workspace
+
+      - name: Verify wasm32-unknown-unknown target build
+        run: cargo check -p passgrant-wasm --target wasm32-unknown-unknown
+
+      - name: Build standalone release CLI and verify vectors
+        run: |
+          cargo build --release -p passgrant-cli
+          ls -lh target/release/passgrant
+          ./target/release/passgrant verify-vectors conformance/vectors.json
+
   verify:
-    name: Build, Typecheck, Unit, Cross-Language, E2E & Audit
+    name: Build, Typecheck, Unit, 3-Way Interop, E2E & Audit
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -28,6 +63,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Setup Rust toolchain for 3-way interop
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cargo cache
+        uses: Swatinem/rust-cache@v2
 
       - name: Install dependencies
         run: npm ci
@@ -56,6 +97,11 @@ jobs:
 
       - name: Build, Typecheck, Vitest & Python Conformance Suite
         run: npm run check
+
+      - name: Build Rust CLI & Run 3-Way Rust <-> TS <-> Python Interop Suite
+        run: |
+          cargo build --release -p passgrant-cli
+          npm run test:interop
 
       - name: Run 10-step Reference Server E2E Demo
         run: npm run demo

@@ -192,3 +192,5 @@ Web Push を使用するサーバーは RFC 8292 の VAPID（`Authorization: vap
 Web 承認 PWA では `script-src 'self'`、`style-src 'self'`、`frame-ancestors 'none'`、および Trusted Types を強制し、WYSIWYS 表示に対する XSS やクリックジャッキングを防がなければなりません。
 
 MCP や外部ツール連携では外部テキストをランダムな境界エンベロープで隔離し、間接プロンプトインジェクションによって意図しない承認要求が起きないようにすることを推奨します。公開中の承認 Web アプリは不変の GitHub Release マニフェストと 1 バイト単位で照合し、不一致があれば fail-closed で停止することを推奨します。
+
+ネイティブ実行できる本番環境の署名・検証実装では、定数時間の監査済み暗号プリミティブと秘密メモリの確実なゼロクリアを用いることを推奨します（規範 Rust コア `crates/passgrant-core` は `#![forbid(unsafe_code)]`、RustCrypto、および `zeroize` でこれを実装しています）。純 Python 整数演算を用いた `python/passgrant` はネイティブバイナリを利用できない環境向けのフォールバックであり、定数時間保証を持たないため、本番環境では Rust 単体 CLI または FFI バインディングの利用を推奨します。

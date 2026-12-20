@@ -172,3 +172,17 @@ Servers invoke `onApprovalRequested(record)` to fan out to APNs, FCM, and Web Pu
 ```
 
 **Security invariant:** Push payloads MUST NOT contain `approvalProof` or mandate secrets. Tapping a notification MUST fetch the full WYSIWYS approval record via `GET /approvals/:id` over TLS and require local biometric/Passkey verification (`UV=1`) before deciding.
+
+---
+
+## 4. Shared Rust Core & UniFFI Binding Foundation (`crates/passgrant-ffi`)
+
+To eliminate duplicated cryptography and guarantee identical RFC 8785 JCS, `actionDigest`, `verificationCode`, Mandate attenuation, DPoP, and PRF Vault behavior across iOS, Android, React Native, and native Python clients, Phase 2 SDKs bind directly to `crates/passgrant-ffi` (which wraps the `#![forbid(unsafe_code)]` normative core `crates/passgrant-core`).
+
+- **UniFFI Schema:** [`crates/passgrant-ffi/src/passgrant.udl`](../crates/passgrant-ffi/src/passgrant.udl) defines the flat value types (`FfiKeyPairSummary`, `FfiActionDigestResult`, `FfiDpopResult`, `FfiVerifiedMandateSummary`, `FfiVerifiedAssertionSummary`, `FfiError`) and JSON-contract functions.
+- **Zeroized Secrets:** Private keys (`FfiKeyPairSummary.private_jwk_json`, `AgentKeyPair`, `EcdhKeyPair`) and unwrapped vault buffers use `zeroize` / `ZeroizeOnDrop` inside Rust memory.
+- **Target Mapping:**
+  - **Swift (`PassgrantKit`)**: `uniffi-bindgen generate --language swift` over `passgrant.udl`, paired with `ASAuthorizationPlatformPublicKeyCredentialProvider` for OS Passkey prompts.
+  - **Kotlin Multiplatform (`passgrant-kmp`)**: `uniffi-bindgen generate --language kotlin` over `passgrant.udl`, paired with Android `CredentialManager`.
+  - **React Native (`@passgrant/react-native`)**: JSI / TurboModule bridge calling the generated Swift & Kotlin modules.
+  - **Python Native Bindings**: `uniffi-bindgen generate --language python` (or PyO3) over `passgrant-ffi` as the constant-time production upgrade path from the pure-Python `python/passgrant` fallback.

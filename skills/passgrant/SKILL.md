@@ -1,6 +1,6 @@
 ---
 name: passgrant
-description: Integrate or operate passgrant (Passkey-anchored AI agent delegation, offline Sub-Mandate attenuation, DPoP sender-constrained requests, and HTTP 428 asynchronous Step-Up approval) in TypeScript/JavaScript or Python 3.
+description: Integrate or operate passgrant (Passkey-anchored AI agent delegation, offline Sub-Mandate attenuation, DPoP sender-constrained requests, and HTTP 428 asynchronous Step-Up approval) using the standalone Rust CLI (`passgrant`), TypeScript/JavaScript (`@passgrant/core`), or Python 3 fallback.
 ---
 
 # passgrant — AI Agent Integration Skill
@@ -48,7 +48,27 @@ Mount `passgrant.handleProtocolRequest(request)` and `handleApproverWebRequest(r
 
 ## 3. Calling Protected APIs from an Agent
 
-### TypeScript (`@passgrant/core`)
+### Standalone Native CLI (`passgrant` — Rust Normative Core, Recommended for Production Hosts)
+
+```bash
+# Generate Ed25519 agent key (chmod 0600, prints JWK Thumbprint only)
+passgrant keygen --out agent.jwk --public-out agent.pub.jwk
+
+# Offline Sub-Mandate attenuation
+passgrant attenuate --parent-key root.jwk --chain root-chain.json \
+  --child-public-jwk sub.pub.jwk --scope deployments:read --step-up-scope deployments:prod \
+  --expires-at 1766240000 --out sub-chain.json
+
+# Send Mandate + DPoP signed request (auto-polls on HTTP 428 and replays with Approval-Proof)
+passgrant request https://api.example.com/api/v1/deployments \
+  --key sub.jwk --chain sub-chain.json --method POST --body '{"release":"v2.6.0"}'
+
+# Verify conformance vectors or Fail-Closed build manifests
+passgrant verify-vectors conformance/vectors.json
+passgrant verify-manifest --manifest passgrant-manifest.json --origin https://approve.example.com
+```
+
+### TypeScript (`@passgrant/core` — Zero-Dep Web Crypto for Workers / Browser / Node)
 
 ```ts
 import { PassgrantAgentClient } from "@passgrant/core";
@@ -73,7 +93,9 @@ const res = await subClient.fetch("https://api.example.com/api/v1/deployments", 
 });
 ```
 
-### Python 3 (Zero-Dependency Stdlib — `python/passgrant`)
+### Python 3 (Zero-Dependency Stdlib Fallback — `python/passgrant`)
+
+> Note: Pure Python arbitrary-precision integer math does not guarantee constant-time execution. Prefer the standalone Rust CLI (`passgrant`) or `passgrant-ffi` bindings on production native hosts.
 
 ```python
 from passgrant import AgentKeyPair, PassgrantAgentClient

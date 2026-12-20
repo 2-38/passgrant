@@ -16,3 +16,6 @@ __pycache__/
 .env.*
 !.env.example
 .yomiyasu/
+/target/
+crates/*/target/
+Cargo.lock.bak

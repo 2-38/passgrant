@@ -1,0 +1,21 @@
+[package]
+name = "passgrant-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standalone native CLI for the Passgrant protocol (no Node.js or Python required)"
+
+[[bin]]
+name = "passgrant"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+hex.workspace = true
+passgrant-core = { path = "../passgrant-core" }
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+url.workspace = true
+zeroize.workspace = true
