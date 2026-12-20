@@ -1,10 +1,11 @@
 /*
  * passgrant.2-38.com — Site layout & sandbox styles layered over @kandotrun/ui.
- * Strict CSP safe: zero url(), zero inline styles, zero horizontal overflow at 375px & 1280px.
+ * Strict CSP safe: zero url(), zero inline styles, zero horizontal overflow from 320px.
  */
 
 .pg-main {
   flex: 1 0 auto;
+  overflow-wrap: anywhere;
   padding-block: var(--kan-space-6) var(--kan-space-12);
 }
 
@@ -26,13 +27,12 @@
   gap: var(--kan-space-2);
 }
 
-/* ---- Header tweaks for tight 375px mobile ---- */
+/* ---- Header ---- */
 .pg-header-actions {
   display: flex;
   align-items: center;
   gap: var(--kan-space-2);
-  flex-wrap: nowrap;
-  min-width: 0;
+  flex-shrink: 0;
 }
 
 .pg-theme-btn {
@@ -184,9 +184,7 @@
 }
 
 .pg-step-pill-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-wrap: balance;
   min-width: 0;
 }
 
@@ -219,6 +217,7 @@
 }
 
 .pg-step-card {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -242,12 +241,16 @@
   align-items: center;
 }
 
-.pg-btn-row .kan-btn {
+.pg-main .kan-btn-sm {
   min-height: 44px;
+}
+
+.pg-main .kan-btn,
+.kan-dialog-actions .kan-btn {
   max-width: 100%;
   white-space: normal;
   text-align: center;
-  line-height: 1.35;
+  text-wrap: balance;
 }
 
 /* ---- Key/Value Metadata Grid ---- */
@@ -514,6 +517,7 @@
 
 .pg-details summary {
   cursor: pointer;
+  gap: var(--kan-space-2);
   padding: 12px 16px;
   font-size: var(--kan-text-sm);
   font-weight: 700;
@@ -551,8 +555,7 @@
 
 /* ---- Standalone Approver View (/approve/:id) ---- */
 .pg-approver-shell {
-  width: min(100%, 620px);
-  margin-inline: auto;
+  max-width: 620px;
 }
 
 /* ---- Footer ---- */
@@ -576,4 +579,139 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--kan-space-4);
+}
+
+/* Keep badges intact when the title needs its own line. */
+.kan-card-head {
+  flex-wrap: wrap;
+}
+
+@container (max-width: 460px) {
+  .pg-step-card .kan-card-head {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--kan-space-2);
+  }
+
+  .pg-step-heading {
+    display: contents;
+  }
+
+  .pg-step-heading h3 {
+    grid-area: 2 / 1 / auto / -1;
+  }
+
+  .kan-status-chip {
+    justify-self: end;
+  }
+
+  .pg-btn-row .kan-btn {
+    width: 100%;
+  }
+
+  .kan-copy-row,
+  .pg-proof-item {
+    flex-direction: column;
+  }
+
+  .kan-copy-input {
+    width: 100%;
+    flex: none;
+  }
+}
+
+.kan-dialog {
+  overflow-y: auto;
+}
+
+@media (max-width: 600px) {
+  .pg-main :is(h1, h2, h3, .kan-btn, .pg-vcode-label) {
+    word-break: normal;
+    text-wrap: balance;
+  }
+
+  /* Fit the longest Japanese phrase without isolating the final punctuation. */
+  .pg-main :is(.pg-hero-title, #approver-heading):lang(ja) {
+    word-break: keep-all;
+    font-size: clamp(1.5rem, 7.35vw, 1.875rem);
+  }
+
+  .kan-header-inner {
+    flex-wrap: wrap;
+  }
+
+  .pg-header-actions {
+    margin-left: auto;
+  }
+
+  .pg-hero-actions {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: var(--kan-space-2);
+  }
+
+  .pg-hero-actions .kan-btn-primary {
+    grid-column: 1 / -1;
+  }
+
+  .pg-hero-actions .kan-btn:not(.kan-btn-primary) {
+    padding-inline: var(--kan-space-2);
+  }
+
+  .pg-toolbar-group,
+  .pg-toolbar-group .kan-btn,
+  .pg-approver-shell .kan-btn,
+  .kan-dialog-actions .kan-btn {
+    width: 100%;
+  }
+
+  /* Three tabs followed by two, with room for the longer native label. */
+  .pg-tabs-scroll {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .pg-tab-btn {
+    grid-column: span 2;
+    padding-inline: 4px;
+  }
+
+  .pg-tab-btn:nth-last-child(-n+2) {
+    grid-column: span 3;
+  }
+
+  .pg-footer-links {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 0 var(--kan-space-3);
+  }
+
+  .pg-footer-links a,
+  .pg-kv-row a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 359px) {
+  .kan-header-inner {
+    padding-inline: 8px;
+  }
+
+  .pg-header-actions,
+  .kan-wordmark {
+    gap: 4px;
+  }
+
+  .pg-theme-btn,
+  .kan-lang-btn {
+    padding-inline: 6px;
+  }
+
+  .pg-step-pill {
+    gap: 4px;
+    padding-inline: 8px;
+  }
 }

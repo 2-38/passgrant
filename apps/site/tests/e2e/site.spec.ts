@@ -159,3 +159,59 @@ test.describe("passgrant.2-38.com Live Sandbox Real-Browser WebAuthn E2E", () =>
     }
   });
 });
+
+test.describe("Mobile layout", () => {
+  test.use({ isMobile: true, hasTouch: true });
+
+  test("card headers, controls and expanded content fit the requested width", async ({ page }) => {
+    const srv = await startLocalSiteServer(0);
+    try {
+      for (const width of [320, 360, 375, 390, 430, 768]) {
+        await page.setViewportSize({ width, height: 812 });
+        for (const lang of ["ja", "en"]) {
+          await page.goto(`${srv.url}/?lang=${lang}&theme=${lang === "ja" ? "light" : "dark"}`);
+          const context = `${width}px ${lang}`;
+          // Mobile engines may expand innerWidth to fit overflowing content.
+          const layout = await page.evaluate(() => {
+            const root = document.documentElement;
+            const clipped = [...document.querySelectorAll<HTMLElement>(
+              ".pg-header-actions, .kan-card-head, .kan-btn, .pg-step-pill-label, .pg-tab-btn, .pg-footer-links",
+            )].filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.id || el.className);
+            const wrapped = [...document.querySelectorAll<HTMLElement>(".pg-step-card .kan-status-chip")]
+              .filter((chip) => chip.clientHeight >= 2 * parseFloat(getComputedStyle(chip).lineHeight))
+              .map((chip) => chip.id);
+            return { viewport: root.clientWidth, page: root.scrollWidth, clipped, wrapped };
+          });
+          expect(layout, context).toEqual({ viewport: width, page: width, clipped: [], wrapped: [] });
+
+          await page.locator("#tab-mcp").tap();
+          const copy = page.locator("#panel-mcp button");
+          await expect(copy).toBeVisible();
+          expect(await copy.evaluate((el) => el.getBoundingClientRect().right), context).toBeLessThanOrEqual(width);
+          if (width <= 430) {
+            const rows = await page.locator(".pg-tab-btn").evaluateAll((tabs) =>
+              tabs.map((tab) => tab.getBoundingClientRect().top),
+            );
+            expect(new Set(rows.slice(0, 3)).size, context).toBe(1);
+            expect(rows[3], context).toBe(rows[4]);
+            expect(rows[3], context).toBeGreaterThan(rows[0]!);
+          }
+          const code = page.locator("#panel-mcp pre");
+          await code.evaluate((el) => {
+            el.scrollLeft = el.scrollWidth;
+          });
+          expect(await code.evaluate((el) => el.scrollLeft), context).toBeGreaterThan(0);
+
+          await page.locator("#wire-trace-details summary").tap();
+          await page.evaluate(() => {
+            document.getElementById("sandbox-alert")!.hidden = false;
+            document.getElementById("sandbox-alert-body")!.textContent = "x".repeat(200);
+          });
+          expect(await page.evaluate(() => document.documentElement.scrollWidth), context).toBe(width);
+        }
+      }
+    } finally {
+      await srv.close();
+    }
+  });
+});
