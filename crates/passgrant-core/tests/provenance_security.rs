@@ -339,3 +339,37 @@ fn github_attestation_dsse_bundle_verifies_ed25519_and_es256_der_and_fails_close
     .unwrap_err();
     assert_eq!(err.code, "invalid_attestation_signature");
 }
+
+#[test]
+fn es256_manifest_with_p1363_starting_with_der_tag_verifies_in_both_formats() {
+    // This test-only key and sample_manifest deterministically produce the ambiguous prefix.
+    let key = AgentKeyPair::from_p256_secret_bytes(&[200; 32]).unwrap();
+    let other = AgentKeyPair::from_p256_secret_bytes(&[1; 32]).unwrap();
+    let mut signed = sign_release_manifest(sample_manifest(), &key, None).unwrap();
+    let raw = base64url_decode(&signed.signature.signature).unwrap();
+    assert_eq!(raw.len(), 64);
+    assert_eq!(raw[0], 0x30);
+
+    let der = p1363_to_der(raw.as_slice().try_into().unwrap());
+    for bytes in [&raw, &der] {
+        signed.signature.signature = base64url_encode(bytes);
+        let verify = |pinned: &AgentKeyPair| {
+            verify_signed_release_manifest(&VerifySignedManifestParams {
+                signed: &signed,
+                pinned_keys: &[PinnedPublicKey {
+                    // Keep the ID fixed so even the other key reaches signature verification.
+                    key_id: Some(key.jkt().to_string()),
+                    public_key_jwk: pinned.public_jwk().clone(),
+                }],
+                expected_repository: None,
+                expected_tag: None,
+                expected_commit_sha: None,
+            })
+        };
+        assert!(verify(&key).unwrap().ok);
+        assert_eq!(
+            verify(&other).unwrap_err().code,
+            "invalid_manifest_signature"
+        );
+    }
+}

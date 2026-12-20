@@ -810,14 +810,18 @@ fn verify_signature_bytes_with_jwk(
     raw_sig: &[u8],
     message: &[u8],
 ) -> Result<bool> {
-    if jwk.kty == "EC" && jwk.crv == "P-256" && !(raw_sig.len() == 64 && raw_sig[0] != 0x30) {
-        // Support ASN.1 DER ECDSA P-256 signatures (used by Sigstore/Cosign) as well as raw P1363
-        let Ok(p1363) = der_to_p1363(raw_sig) else {
-            return Ok(false);
-        };
-        return verify_with_public_jwk(jwk, &p1363, message);
+    if jwk.kty != "EC" || jwk.crv != "P-256" {
+        return verify_with_public_jwk(jwk, raw_sig, message);
     }
-    verify_with_public_jwk(jwk, raw_sig, message)
+
+    // P1363 can start with the DER sequence tag, and a DER sequence can be 64 bytes.
+    if raw_sig.len() == 64 && verify_with_public_jwk(jwk, raw_sig, message)? {
+        return Ok(true);
+    }
+    let Ok(p1363) = der_to_p1363(raw_sig) else {
+        return Ok(false);
+    };
+    verify_with_public_jwk(jwk, &p1363, message)
 }
 
 fn decode_standard_b64(input: &str) -> std::result::Result<Vec<u8>, base64::DecodeError> {
