@@ -55,13 +55,15 @@ await witness("chain", "revokedChain", "killed && parentKilled && leafScopes !==
 
 await complete("stepup", [
   "decisionAfterRequest", "oneUse", "uniqueJti", "validAtCommit", "matchesApproval",
-], [433547, 86490, 16]);
+], [913459, 142008, 16]);
 await witness("stepup", "bothExecuted", "executionsA === 1 && executionsB === 1");
 await witness("stepup", "workersRace", "lostRace && executionsA === 1");
 await witness("stepup", "killDuringPending",
   "blockedByKill && !rootKilled && parentKilled && requestedB >= 0 && approvedB < 0 && now === 0");
 await witness("stepup", "expiredDuringRetry", "blockedByTime && now === 3");
 await witness("stepup", "expiredProof", "proofExpired && now === 2");
-await witness("stepup", "retryAfterMismatch", "mismatch && executionsA === 1 && approvedB < 0");
+await witness("stepup", "bodyOnly", "mismatch === 1 && executionsA === 1 && approvedB < 0");
+await witness("stepup", "keyOnly", "mismatch === 2 && executionsA === 1 && approvedB < 0");
+await witness("stepup", "operationOnly", "mismatch === 3 && executionsA === 1 && approvedB < 0");
 await witness("stepup", "duplicateJti", "replayRejected && workerX !== 0");
 await witness("stepup", "rootInterrupt", "blockedByKill && rootKilled && !parentKilled");

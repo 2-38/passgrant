@@ -18,7 +18,7 @@ The lock pins its compiler package @typescript/typescript6 to 6.0.2.
 | Model | Generated | Distinct | Queued at completion | Depth |
 | --- | ---: | ---: | ---: | ---: |
 | chain.tla.ts | 17,870 | 5,518 | 0 | 11 |
-| stepup.tla.ts | 433,547 | 86,490 | 0 | 16 |
+| stepup.tla.ts | 913,459 | 142,008 | 0 | 16 |
 
 The checker explores all reachable states for each model separately, without a
 depth or time cutoff. The runner checks success, the invariant list and the
@@ -26,8 +26,10 @@ counts above. Review count changes when changing bounds or transitions.
 Separate searches negate each required outcome and print a counterexample
 showing how to reach it. These cover Root use before expiry, successful
 two-hop attenuation, both requests completing, two workers competing for
-one proof, a retry after a mismatch, duplicate jti rejection, expiry and
-revocation during a retry. For example, A and B receive 428, A is approved,
+one proof, duplicate jti rejection, expiry and
+revocation during a retry. Three traces each change only one field (operation,
+body or key), observe rejection, then succeed with the original values.
+In another trace, A and B receive 428, A is approved,
 X starts A, the parent is revoked while B is pending, and X cannot commit.
 The synthetic broken.tla.ts must violate ticketUsedOnce after exactly
 grant → redeem → redeem with two uses.
@@ -47,8 +49,9 @@ grant → redeem → redeem with two uses.
 - **Step-Up** starts with a valid chain for one leaf agent. Ticks run
   from 0 to 4, with Sub expiry at 3 and Root expiry at 4. Pending requests
   and proofs each last two ticks from creation and approval respectively.
-  Requests A and B have fixed (body, Idempotency-Key) pairs (1,1) and (2,2).
-  The four actionDigest identifiers distinguish all retry combinations.
+  Requests A and B bind (operation, body, Idempotency-Key) to (1,1,1)
+  and (2,2,2). The operation abstracts the method and path.
+  The eight actionDigest identifiers distinguish all retry combinations.
   Other digest inputs stay fixed. Initial calls use distinct fresh JTIs.
   Two workers can each start either proof with either retry jti in a
   shared replay window. A decision may arrive after revocation. Commit
