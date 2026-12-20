@@ -71,17 +71,22 @@ public struct PassgrantPushPayload: Sendable, Equatable {
             }
         }
 
-        let version: Int
-        if let intV = container["v"] as? Int {
-            version = intV
-        } else if let numV = container["v"] as? NSNumber {
-            version = numV.intValue
-        } else if let strV = container["v"] as? String, let parsed = Int(strV) {
-            version = parsed
-        } else {
-            throw PassgrantError.invalidPushPayload("Missing or invalid 'passgrant.v' version")
+        func integer(_ key: String) throws -> Int64? {
+            guard let raw = container[key] else { return nil }
+            if let number = raw as? NSNumber,
+               CFGetTypeID(number) != CFBooleanGetTypeID(),
+               let value = number as? Int64 {
+                return value
+            }
+            if let text = raw as? String, let value = Int64(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                return value
+            }
+            throw PassgrantError.invalidPushPayload("Invalid integer field '\(key)'")
         }
 
+        guard let version = try integer("v") else {
+            throw PassgrantError.invalidPushPayload("Missing 'passgrant.v' version")
+        }
         guard version == 1 else {
             throw PassgrantError.invalidPushPayload("Unsupported Passgrant push payload version \(version)")
         }
@@ -107,22 +112,25 @@ public struct PassgrantPushPayload: Sendable, Equatable {
             approvalUrl = nil
         }
 
-        let rpId = (container["rpId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let nonEmptyRpId = (rpId?.isEmpty == false) ? rpId : nil
+        func optionalString(_ key: String) throws -> String? {
+            guard let raw = container[key] else { return nil }
+            guard let value = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !value.isEmpty else {
+                throw PassgrantError.invalidPushPayload("Invalid string field '\(key)'")
+            }
+            return value
+        }
 
-        let verificationCode = (container["verificationCode"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let nonEmptyCode = (verificationCode?.isEmpty == false) ? verificationCode : nil
-        if let code = nonEmptyCode, !isValidVerificationCodeFormat(code) {
+        let rpId = try optionalString("rpId")
+        let verificationCode = try optionalString("verificationCode")
+        if let code = verificationCode, !isValidVerificationCodeFormat(code) {
             throw PassgrantError.invalidPushPayload("Invalid verificationCode format '\(code)'")
         }
 
-        let actionDigest = (container["actionDigest"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let nonEmptyDigest = (actionDigest?.isEmpty == false) ? actionDigest : nil
-        if let digest = nonEmptyDigest {
+        let actionDigest = try optionalString("actionDigest")
+        if let digest = actionDigest {
             _ = try PassgrantBase64URL.decode(digest)
-            if let code = nonEmptyCode {
+            if let code = verificationCode {
                 let derived = PassgrantDigest.deriveVerificationCode(actionDigest: digest)
                 if derived != code {
                     throw PassgrantError.verificationCodeMismatch(expected: derived, actual: code)
@@ -130,18 +138,7 @@ public struct PassgrantPushPayload: Sendable, Equatable {
             }
         }
 
-        let expiresAt: Int64?
-        if let int64Val = container["expiresAt"] as? Int64 {
-            expiresAt = int64Val
-        } else if let intVal = container["expiresAt"] as? Int {
-            expiresAt = Int64(intVal)
-        } else if let numVal = container["expiresAt"] as? NSNumber {
-            expiresAt = numVal.int64Value
-        } else if let strVal = container["expiresAt"] as? String, let parsed = Int64(strVal) {
-            expiresAt = parsed
-        } else {
-            expiresAt = nil
-        }
+        let expiresAt = try integer("expiresAt")
 
         var alertTitle: String?
         var alertBody: String?
@@ -155,12 +152,12 @@ public struct PassgrantPushPayload: Sendable, Equatable {
         }
 
         return PassgrantPushPayload(
-            version: version,
+            version: Int(version),
             approvalId: approvalId,
             approvalUrl: approvalUrl,
-            rpId: nonEmptyRpId,
-            verificationCode: nonEmptyCode,
-            actionDigest: nonEmptyDigest,
+            rpId: rpId,
+            verificationCode: verificationCode,
+            actionDigest: actionDigest,
             expiresAt: expiresAt,
             alertTitle: alertTitle,
             alertBody: alertBody

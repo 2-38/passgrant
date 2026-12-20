@@ -10,6 +10,7 @@ import type {
   Decision,
   DecisionResponse,
   PasskeyDriver,
+  PushPayload,
   RevokeResponse,
   WebAuthnAssertionPayload,
 } from "./types.js";
@@ -85,13 +86,42 @@ export class PassgrantApproverClient {
     this.defaultHeaders = options.defaultHeaders ?? {};
   }
 
+  /** Loads a pending record for display only. The clock returns Unix seconds. */
+  async fetchApprovalFromPush(
+    push: PushPayload,
+    nowSeconds: () => number = () => Math.floor(Date.now() / 1000),
+  ): Promise<ApprovalRecord> {
+    const { version, approvalId, actionDigest, rpId, verificationCode, expiresAt } = push;
+    if (version !== 1 || typeof approvalId !== "string" || !/^[A-Za-z0-9_-]+$/.test(approvalId)) {
+      throw new PassgrantError("invalid_push_payload", "Invalid push version or approval ID");
+    }
+    const record = await this.fetchApproval(approvalId, { expectedActionDigest: actionDigest, redirect: "error" });
+    if (
+      record.approvalId !== approvalId ||
+      (rpId !== undefined && rpId !== record.webauthn.rpId) ||
+      (verificationCode !== undefined && verificationCode !== record.verificationCode) ||
+      (expiresAt !== undefined && expiresAt !== record.expiresAt)
+    ) {
+      throw new PassgrantError("invalid_push_payload", "Notification does not match approval");
+    }
+    const now = nowSeconds();
+    if (
+      record.status !== "pending" || record.rootMandateRevoked !== false ||
+      !Number.isSafeInteger(now) || !Number.isSafeInteger(record.expiresAt) || record.expiresAt <= now
+    ) {
+      throw new PassgrantError("invalid_push_payload", "Approval is unavailable");
+    }
+    return record;
+  }
+
   async fetchApproval(
     approvalId: string,
-    options?: { expectedActionDigest?: string },
+    options?: { expectedActionDigest?: string; redirect?: "error" },
   ): Promise<ApprovalRecord> {
     const url = `${this.baseUrl}/approvals/${encodeURIComponent(approvalId)}`;
     const response = await this.fetchImpl(url, {
       method: "GET",
+      ...(options?.redirect && { redirect: options.redirect }),
       headers: {
         ...this.defaultHeaders,
         Accept: "application/json",

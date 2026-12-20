@@ -19,12 +19,52 @@ public final class PassgrantApproverClient: Sendable {
         self.defaultHeaders = defaultHeaders
     }
 
+    /// Loads a pending record for display only. The clock returns Unix seconds.
+    public func fetchApprovalFromPush(
+        _ push: PassgrantPushPayload,
+        nowSeconds: () -> Int64 = { Int64(Date().timeIntervalSince1970) }
+    ) async throws -> PassgrantApprovalRecord {
+        guard push.version == 1, push.approvalId.wholeMatch(of: /[A-Za-z0-9_-]+/) != nil else {
+            throw PassgrantError.invalidPushPayload("Invalid push version or approval ID")
+        }
+        let record = try await fetchApproval(
+            id: push.approvalId, expectedActionDigest: push.actionDigest, delegate: RejectRedirects()
+        )
+        guard record.approvalId == push.approvalId,
+              push.rpId.map({ $0.utf8.elementsEqual(record.webauthn.rpId.utf8) }) ?? true,
+              push.verificationCode.map({ $0 == record.verificationCode }) ?? true,
+              push.expiresAt.map({ $0 == record.expiresAt }) ?? true else {
+            throw PassgrantError.invalidPushPayload("Notification does not match approval")
+        }
+        guard record.status == .pending, !record.rootMandateRevoked,
+              record.expiresAt <= 9_007_199_254_740_991, record.expiresAt > nowSeconds() else {
+            throw PassgrantError.invalidPushPayload("Approval is unavailable")
+        }
+        return record
+    }
+
+    private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
     /// Fetches `GET /approvals/:id` and verifies all local cryptographic invariants
     /// (`webauthn.challenge == actionDigest`, `UV == "required"`, `verificationCode`, `revokeChallenge`,
     /// and optional `expectedActionDigest`).
     public func fetchApproval(
         id: String,
         expectedActionDigest: String? = nil
+    ) async throws -> PassgrantApprovalRecord {
+        try await fetchApproval(id: id, expectedActionDigest: expectedActionDigest, delegate: nil)
+    }
+
+    private func fetchApproval(
+        id: String, expectedActionDigest: String?, delegate: (any URLSessionTaskDelegate)?
     ) async throws -> PassgrantApprovalRecord {
         let url = try endpointURL(pathComponents: ["approvals", id])
         var request = URLRequest(url: url)
@@ -33,7 +73,7 @@ public final class PassgrantApproverClient: Sendable {
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         applyDefaultHeaders(to: &request)
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: delegate)
         try validateHTTPResponse(response, data: data)
 
         let record: PassgrantApprovalRecord

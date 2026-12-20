@@ -1,0 +1,9 @@
+{
+  "v": "1",
+  "approvalId": "apr_demo_001",
+  "approvalUrl": "https://approve.example/approve/apr_demo_001",
+  "rpId": "passgrant.example",
+  "verificationCode": "KHPP-59FT",
+  "actionDigest": "6zwa09V0IY9GjSVM8jJU_VhMXoYIaPNuTGAuxha1PQk",
+  "expiresAt": "1766200300"
+}

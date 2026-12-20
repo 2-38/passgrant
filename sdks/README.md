@@ -22,40 +22,34 @@ All three SDKs talk to the exact same Passgrant v0.1 HTTP/JSON endpoints (`GET /
 
 ### Installation
 
-Add `PassgrantKit` to your `Package.swift` (iOS 16+ / macOS 13+, Swift 6):
+Existing tags lack the root SwiftPM manifest and the new push API. Check out a revision containing this change into a sibling directory named `passgrant`. In your Swift 6 package (iOS 16+ or macOS 13+), add the dependency and product as shown below. You can also add `sdks/swift` directly in Xcode.
 
 ```swift
-dependencies: [
-    .package(url: "https://github.com/kandotrun/passgrant.git", from: "0.1.0")
+dependencies: [.package(path: "../passgrant")],
+targets: [
+    .target(name: "MyApp", dependencies: [
+        .product(name: "PassgrantKit", package: "passgrant")
+    ])
 ]
 ```
 
-Or add the local package at `sdks/swift` in Xcode (`File > Add Package Dependencies... > Add Local...`).
+To use Git, replace the local dependency with `.package(url: "https://github.com/kandotrun/passgrant.git", revision: "<commit SHA>")`, substituting the full SHA of that revision. Run this separate consumer from the repository root on macOS. Its mock API returns HTTP 410 to demonstrate an unavailable approval.
+
+```sh
+swift run --package-path sdks/examples/swift PushExample
+```
 
 ### Quick Start
 
 ```swift
+import Foundation
 import PassgrantKit
-import SwiftUI
 
-let passkeyProvider = ASAuthorizationPasskeyProvider { window }
-let client = PassgrantApproverClient(
-    baseURL: URL(string: "https://api.example.com")!,
-    passkeyProvider: passkeyProvider
-)
-
-// 1. Parse APNs userInfo safely (enforces zero-secret push invariant)
-let push = try PassgrantPushPayload.parse(userInfo: userInfo)
-
-// 2. Present the built-in localized SwiftUI approval sheet (EN / JA)
-let viewModel = PassgrantApprovalViewModel(
-    client: client,
-    approvalId: push.approvalId,
-    expectedActionDigest: push.actionDigest
-)
-
-PassgrantApprovalSheet(viewModel: viewModel, locale: .system) { outcome in
-    print("Approval finished:", outcome)
+func loadForDisplay(
+    _ userInfo: [AnyHashable: Any], client: PassgrantApproverClient
+) async throws -> PassgrantApprovalRecord {
+    let push = try PassgrantPushPayload.parse(userInfo: userInfo)
+    return try await client.fetchApprovalFromPush(push)
 }
 ```
 
@@ -77,36 +71,17 @@ swift build && swift test
 - `androidMain`: `CredentialManagerRequestBuilder`, `CredentialManagerResponseParser`, `CredentialManagerPasskeyAuthenticator`, `FcmPayloadParser`
 - `iosMain`: `IosPasskeyBridge` and `IosPasskeyAuthenticator` for delegating to Swift `PassgrantKit`
 
-### Quick Start (Android `CredentialManager` + FCM)
+### Quick Start (FCM)
+
+For a JVM project, add `includeBuild("../passgrant/sdks/kmp")` to `settings.gradle.kts` and `implementation("com.passgrant:passgrant-kmp:0.1.0")` to the consumer dependencies. Pass the FCM data map and an app-configured client.
 
 ```kotlin
-import androidx.credentials.CredentialManager
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.GetPublicKeyCredentialOption
-import androidx.credentials.PublicKeyCredential
 import com.passgrant.sdk.*
 
-// 1. Parse FCM RemoteMessage.data
-val push = FcmPayloadParser.parse(remoteMessage.data)
-
-// 2. Connect Android CredentialManager with UV=1
-val authenticator = CredentialManagerPasskeyAuthenticator { requestJson ->
-    val option = GetPublicKeyCredentialOption(requestJson)
-    val result = credentialManager.getCredential(activity, GetCredentialRequest(listOf(option)))
-    (result.credential as PublicKeyCredential).authenticationResponseJson
+suspend fun loadForDisplay(data: Map<String, String>, client: PassgrantApproverClient): ApprovalRecord {
+    val push = FcmPayloadParser.parse(data)
+    return client.fetchApprovalFromPush(push)
 }
-
-val client = PassgrantApproverClient(
-    baseUrl = "https://api.example.com",
-    httpTransport = myHttpTransport,
-    passkeyAuthenticator = authenticator
-)
-
-// 3. Fetch, verify locally, and approve with Passkey (or trigger Kill Switch)
-val record = client.fetchApproval(push.approvalId, expectedActionDigest = push.actionDigest)
-val decision = client.approve(record)
-// Emergency O(1) Kill Switch:
-// client.revokeRootMandate(record.rootMandateId, rpId = record.webauthn.rpId)
 ```
 
 ### Tests
@@ -124,48 +99,31 @@ Zero external runtime dependencies (only peer `react` / `react-native`). Works i
 
 ### Installation
 
-```bash
-npm install @passgrant/react-native
+Build the current checkout. Run the second command from your React Native app with React installed.
+
+```sh
+(cd ../passgrant/sdks/react-native && npm ci && npm run build && npm pack)
+npm install ../passgrant/sdks/react-native/passgrant-react-native-0.1.0.tgz
 ```
 
 ### Quick Start
 
-```tsx
-import { Passkey } from "react-native-passkey";
-import {
-  PassgrantApproverClient,
-  createReactNativePasskeyDriver,
-  parsePushPayload,
-  usePassgrantApproval,
-} from "@passgrant/react-native";
+```ts
+import { PassgrantApproverClient, parsePushPayload } from "@passgrant/react-native";
 
-const client = new PassgrantApproverClient({
-  baseUrl: "https://api.example.com",
-  passkeyDriver: createReactNativePasskeyDriver(Passkey),
-});
-
-// Or bridge directly to Swift PassgrantKit / Kotlin passgrant-kmp via NativeModules:
-// passkeyDriver: createNativeModuleDriver(NativeModules.PassgrantPasskey)
-
-const push = parsePushPayload(notification);
-
-export function ApprovalScreen() {
-  const {
-    record,
-    status,
-    confirmVerificationCode,
-    approve,
-    reject,
-    revokeRootMandate,
-  } = usePassgrantApproval({
-    client,
-    approvalId: push.approvalId,
-    expectedActionDigest: push.actionDigest,
-  });
-
-  // Render record.verificationCode (XXXX-XXXX), record.summary, and actions
-  return null;
+export async function loadForDisplay(notification: unknown, client: PassgrantApproverClient) {
+  const push = parsePushPayload(notification);
+  return client.fetchApprovalFromPush(push);
 }
+```
+
+To try the installed package with a mock GET and clock, copy the example and fixture into the app and run them with Node.js 22.
+
+```sh
+mkdir -p examples
+cp ../passgrant/sdks/examples/push.mjs examples/
+cp ../passgrant/sdks/push-example.json .
+node examples/push.mjs
 ```
 
 ### Tests
@@ -220,6 +178,10 @@ Add `android:apk-key-hash:<base64url-sha256-cert>` to `PassgrantServerOptions.ex
 
 Push notifications carry minimal non-sensitive metadata only. **Push payloads MUST NEVER include `approvalProof`, mandates, or private keys** — all three SDK parsers reject any payload containing secret keys.
 
+Configure the API base URL in the app and disable redirects in your transport. On tap, clear any previous record and call `loadForDisplay`. A v1 notification needs only `approvalId` in addition to the version. The client ignores `approvalUrl`, checks the returned ID and any supplied digest, verification code, RP ID and expiry, and accepts only pending, unrevoked records whose expiry is strictly later than the current Unix second. See the [shared example](push-example.json) and [contract](../docs/native-approver-sdk.md#3-push-notification-payload-contract-apns--fcm).
+
+Display the fetched summary, action and verification code. On failure keep decision controls disabled. Only after the person checks the details and chooses an action should the app call a decision API with its configured passkey provider. Never sign, decide or revoke from the notification handler.
+
 ### APNs Example
 
 ```json
@@ -235,8 +197,8 @@ Push notifications carry minimal non-sensitive metadata only. **Push payloads MU
   },
   "passgrant": {
     "v": 1,
-    "approvalId": "apr_...",
-    "approvalUrl": "https://approve.example.com/approve/apr_...",
+    "approvalId": "apr_demo_001",
+    "approvalUrl": "https://approve.example.com/approve/apr_demo_001",
     "rpId": "example.com",
     "verificationCode": "KHPP-59FT",
     "actionDigest": "6zwa09V0IY9GjSVM8jJU_VhMXoYIaPNuTGAuxha1PQk",
@@ -254,8 +216,8 @@ Push notifications carry minimal non-sensitive metadata only. **Push payloads MU
     "android": { "priority": "HIGH" },
     "data": {
       "passgrant_v": "1",
-      "approvalId": "apr_...",
-      "approvalUrl": "https://approve.example.com/approve/apr_...",
+      "approvalId": "apr_demo_001",
+      "approvalUrl": "https://approve.example.com/approve/apr_demo_001",
       "rpId": "example.com",
       "verificationCode": "KHPP-59FT",
       "actionDigest": "6zwa09V0IY9GjSVM8jJU_VhMXoYIaPNuTGAuxha1PQk",

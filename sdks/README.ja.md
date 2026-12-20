@@ -24,40 +24,34 @@ OS のパスキー画面を開く前に、各 SDK は次の暗号検証を端末
 
 ### 導入手順
 
-`Package.swift` に `PassgrantKit`（iOS 16+ / macOS 13+、Swift 6 対応）を追加します。
+既存のタグにはルートの SwiftPM マニフェストも新しい通知 API もありません。この変更を含む版をアプリと同じ親ディレクトリの `passgrant` に置きます。Swift 6 のアプリ（iOS 16 以上または macOS 13 以上）の `Package.swift` に次の依存関係を追加してください。Xcode では `sdks/swift` を直接追加することもできます。
 
 ```swift
-dependencies: [
-    .package(url: "https://github.com/kandotrun/passgrant.git", from: "0.1.0")
+dependencies: [.package(path: "../passgrant")],
+targets: [
+    .target(name: "MyApp", dependencies: [
+        .product(name: "PassgrantKit", package: "passgrant")
+    ])
 ]
 ```
 
-ローカルのソースから試す場合は、Xcode の `File > Add Package Dependencies... > Add Local...` で `sdks/swift` を選びます。
+Git から取得するときは依存先を `.package(url: "https://github.com/kandotrun/passgrant.git", revision: "<commit SHA>")` に替え、対象のコミットの SHA を省略せずに指定します。macOS でリポジトリのルートから次のコマンドを実行すると、別のパッケージから SDK を呼び出せます。模擬 API の応答は承認できないことを示す HTTP 410 です。
+
+```sh
+swift run --package-path sdks/examples/swift PushExample
+```
 
 ### 使い方
 
 ```swift
+import Foundation
 import PassgrantKit
-import SwiftUI
 
-let passkeyProvider = ASAuthorizationPasskeyProvider { window }
-let client = PassgrantApproverClient(
-    baseURL: URL(string: "https://api.example.com")!,
-    passkeyProvider: passkeyProvider
-)
-
-// 1. APNs の userInfo を安全に解析（秘密情報の混入を拒否）
-let push = try PassgrantPushPayload.parse(userInfo: userInfo)
-
-// 2. 日英対応の SwiftUI 承認シートを表示
-let viewModel = PassgrantApprovalViewModel(
-    client: client,
-    approvalId: push.approvalId,
-    expectedActionDigest: push.actionDigest
-)
-
-PassgrantApprovalSheet(viewModel: viewModel, locale: .system) { outcome in
-    print("承認結果:", outcome)
+func loadForDisplay(
+    _ userInfo: [AnyHashable: Any], client: PassgrantApproverClient
+) async throws -> PassgrantApprovalRecord {
+    let push = try PassgrantPushPayload.parse(userInfo: userInfo)
+    return try await client.fetchApprovalFromPush(push)
 }
 ```
 
@@ -79,36 +73,17 @@ swift build && swift test
 - `androidMain`: `CredentialManagerRequestBuilder`、`CredentialManagerResponseParser`、`CredentialManagerPasskeyAuthenticator`、`FcmPayloadParser`
 - `iosMain`: Swift `PassgrantKit` 側へ橋渡しする `IosPasskeyBridge` と `IosPasskeyAuthenticator`
 
-### 使い方（Android `CredentialManager` と FCM）
+### 使い方（FCM）
+
+JVM プロジェクトでは `settings.gradle.kts` に `includeBuild("../passgrant/sdks/kmp")` を追加します。利用側の依存関係に `implementation("com.passgrant:passgrant-kmp:0.1.0")` を指定してください。関数には FCM のデータとアプリで設定したクライアントを渡します。
 
 ```kotlin
-import androidx.credentials.CredentialManager
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.GetPublicKeyCredentialOption
-import androidx.credentials.PublicKeyCredential
 import com.passgrant.sdk.*
 
-// 1. FCM の RemoteMessage.data を解析
-val push = FcmPayloadParser.parse(remoteMessage.data)
-
-// 2. UV=1 を強制して Android CredentialManager に接続
-val authenticator = CredentialManagerPasskeyAuthenticator { requestJson ->
-    val option = GetPublicKeyCredentialOption(requestJson)
-    val result = credentialManager.getCredential(activity, GetCredentialRequest(listOf(option)))
-    (result.credential as PublicKeyCredential).authenticationResponseJson
+suspend fun loadForDisplay(data: Map<String, String>, client: PassgrantApproverClient): ApprovalRecord {
+    val push = FcmPayloadParser.parse(data)
+    return client.fetchApprovalFromPush(push)
 }
-
-val client = PassgrantApproverClient(
-    baseUrl = "https://api.example.com",
-    httpTransport = myHttpTransport,
-    passkeyAuthenticator = authenticator
-)
-
-// 3. 承認情報を取得してローカル検証後、パスキーで承認
-val record = client.fetchApproval(push.approvalId, expectedActionDigest = push.actionDigest)
-val decision = client.approve(record)
-// 緊急停止（O(1) Kill Switch）:
-// client.revokeRootMandate(record.rootMandateId, rpId = record.webauthn.rpId)
 ```
 
 ### テストの実行
@@ -126,48 +101,31 @@ gradle jvmTest
 
 ### 導入手順
 
-```bash
-npm install @passgrant/react-native
+この変更を含む版からパッケージを作ります。2 行目は React を導入済みのアプリで実行します。
+
+```sh
+(cd ../passgrant/sdks/react-native && npm ci && npm run build && npm pack)
+npm install ../passgrant/sdks/react-native/passgrant-react-native-0.1.0.tgz
 ```
 
 ### 使い方
 
-```tsx
-import { Passkey } from "react-native-passkey";
-import {
-  PassgrantApproverClient,
-  createReactNativePasskeyDriver,
-  parsePushPayload,
-  usePassgrantApproval,
-} from "@passgrant/react-native";
+```ts
+import { PassgrantApproverClient, parsePushPayload } from "@passgrant/react-native";
 
-const client = new PassgrantApproverClient({
-  baseUrl: "https://api.example.com",
-  passkeyDriver: createReactNativePasskeyDriver(Passkey),
-});
-
-// Swift PassgrantKit / Kotlin passgrant-kmp を NativeModules 経由で直接呼ぶ場合:
-// passkeyDriver: createNativeModuleDriver(NativeModules.PassgrantPasskey)
-
-const push = parsePushPayload(notification);
-
-export function ApprovalScreen() {
-  const {
-    record,
-    status,
-    confirmVerificationCode,
-    approve,
-    reject,
-    revokeRootMandate,
-  } = usePassgrantApproval({
-    client,
-    approvalId: push.approvalId,
-    expectedActionDigest: push.actionDigest,
-  });
-
-  // record.verificationCode（XXXX-XXXX）や record.summary、操作ボタンを描画
-  return null;
+export async function loadForDisplay(notification: unknown, client: PassgrantApproverClient) {
+  const push = parsePushPayload(notification);
+  return client.fetchApprovalFromPush(push);
 }
+```
+
+インストールしたパッケージを試すには次の例と通知データをアプリにコピーして Node.js 22 で実行します。通信と時計は模擬実装です。
+
+```sh
+mkdir -p examples
+cp ../passgrant/sdks/examples/push.mjs examples/
+cp ../passgrant/sdks/push-example.json .
+node examples/push.mjs
 ```
 
 ### テストの実行
@@ -222,6 +180,12 @@ Xcode の Signing & Capabilities で `webcredentials:<rpId>` を追加します�
 
 プッシュ通知には最小限のメタデータだけを載せます。**`approvalProof` や委任状、秘密鍵をプッシュ通知へ含めてはいけません。** 3 つの SDK パーサは秘密情報のキーを検出した時点で例外を送出して拒否します。
 
+管理者が指定した API の URL をアプリに設定し、通信時のリダイレクトを無効にします。通知を開いたら前の記録を画面から消し、`loadForDisplay` を呼びます。通知にはバージョン 1 と `approvalId` だけでも構いません。SDK は通知の `approvalUrl` を使わず、取得した記録の ID を照合します。通知にダイジェスト、確認コード、RP ID、期限があればそれぞれ照合します。
+
+SDK が返すのは保留中でルート委任が失効しておらず、期限が現在の Unix 時刻（秒）より後の記録だけです。[共通の通知例](push-example.json) と [通知仕様](../docs/native-approver-sdk.md#3-push-notification-payload-contract-apns--fcm) も参照してください。
+
+取得した記録の要約、操作内容、確認コードを画面に表示します。取得や照合に失敗した場合は承認ボタンを無効にしてください。本人が内容を確認して操作を選んだ後に、アプリで設定したパスキーを使って決定 API を呼びます。通知の処理中に署名、承認、拒否、失効を実行してはいけません。
+
 ### APNs の例
 
 ```json
@@ -237,8 +201,8 @@ Xcode の Signing & Capabilities で `webcredentials:<rpId>` を追加します�
   },
   "passgrant": {
     "v": 1,
-    "approvalId": "apr_...",
-    "approvalUrl": "https://approve.example.com/approve/apr_...",
+    "approvalId": "apr_demo_001",
+    "approvalUrl": "https://approve.example.com/approve/apr_demo_001",
     "rpId": "example.com",
     "verificationCode": "KHPP-59FT",
     "actionDigest": "6zwa09V0IY9GjSVM8jJU_VhMXoYIaPNuTGAuxha1PQk",
@@ -256,8 +220,8 @@ Xcode の Signing & Capabilities で `webcredentials:<rpId>` を追加します�
     "android": { "priority": "HIGH" },
     "data": {
       "passgrant_v": "1",
-      "approvalId": "apr_...",
-      "approvalUrl": "https://approve.example.com/approve/apr_...",
+      "approvalId": "apr_demo_001",
+      "approvalUrl": "https://approve.example.com/approve/apr_demo_001",
       "rpId": "example.com",
       "verificationCode": "KHPP-59FT",
       "actionDigest": "6zwa09V0IY9GjSVM8jJU_VhMXoYIaPNuTGAuxha1PQk",
