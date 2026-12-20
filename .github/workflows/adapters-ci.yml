@@ -1,0 +1,59 @@
+name: Adapters CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/adapters/**"
+      - "packages/core/**"
+      - "sql/**"
+      - ".github/workflows/adapters-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "packages/adapters/**"
+      - "packages/core/**"
+      - "sql/**"
+      - ".github/workflows/adapters-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  adapters:
+    name: Build, Typecheck, Audit & Test (@passgrant/adapters)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Audit npm dependencies (0 vulnerabilities required)
+        run: npm audit
+
+      - name: Verify zero runtime dependencies in @passgrant/adapters
+        run: |
+          node -e '
+          const fs = require("fs");
+          const pkg = JSON.parse(fs.readFileSync("packages/adapters/package.json", "utf8"));
+          const deps = Object.keys(pkg.dependencies || {});
+          if (deps.length !== 0) {
+            throw new Error(`packages/adapters must have 0 runtime dependencies, got: ${deps.join(",")}`);
+          }
+          console.log("Zero external runtime dependencies verified for @passgrant/adapters!");
+          '
+
+      - name: Build @passgrant/core prerequisite
+        run: npx tsc -b packages/core
+
+      - name: Build, Typecheck & Run Adapter Unit/Integration/Race Tests
+        run: npm --prefix packages/adapters run check
