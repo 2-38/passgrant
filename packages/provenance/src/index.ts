@@ -409,22 +409,21 @@ async function verifySignatureBytesWithJwk(
     if (rawSig.length !== 64) return false;
     return crypto.subtle.verify("Ed25519", key, toArrayBuffer(rawSig), toArrayBuffer(message));
   }
-  let p1363Sig: Uint8Array;
-  if (rawSig.length === 64 && rawSig[0] !== 0x30) {
-    p1363Sig = rawSig;
-  } else {
-    try {
-      p1363Sig = derToP1363(rawSig);
-    } catch {
-      return false;
-    }
+  const data = toArrayBuffer(message);
+  const verify = (signature: Uint8Array) =>
+    crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, toArrayBuffer(signature), data);
+
+  // P1363 can start with the DER sequence tag, and a DER sequence can be 64 bytes.
+  if (rawSig.length === 64 && (await verify(rawSig))) return true;
+  if (rawSig[0] !== 0x30) return false;
+
+  let decoded: Uint8Array;
+  try {
+    decoded = derToP1363(rawSig);
+  } catch {
+    return false;
   }
-  return crypto.subtle.verify(
-    { name: "ECDSA", hash: "SHA-256" },
-    key,
-    toArrayBuffer(p1363Sig),
-    toArrayBuffer(message),
-  );
+  return verify(decoded);
 }
 
 /**
