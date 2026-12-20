@@ -60,16 +60,29 @@ export interface SqliteDriver {
 /**
  * Duck-typed Node 22+ `node:sqlite` (`DatabaseSync`) or `better-sqlite3` (`Database`).
  */
-export interface NodeSqliteStatementLike {
-  get(...params: SqlValue[]): unknown;
-  all(...params: SqlValue[]): unknown[];
-  run(...params: SqlValue[]): { changes?: number | bigint } | void;
+interface Statement<Params extends unknown[]> {
+  get(...params: Params): unknown;
+  all(...params: Params): unknown[];
+  run(...params: Params): { changes?: number | bigint } | void;
 }
+
+export interface NodeSqliteStatementLike extends Statement<SqlValue[]> {}
 
 export interface NodeSqliteDatabaseLike {
   prepare(sql: string): NodeSqliteStatementLike;
   exec?(sql: string): void;
 }
+
+// better-sqlite3 infers a union of positional and named statements unless
+// prepare preserves its conditional return type. We only use positional binds.
+interface BetterSqliteDatabaseLike {
+  prepare<P extends SqlValue[] | Record<string, SqlValue> = SqlValue[]>(
+    sql: string,
+  ): P extends unknown[] ? Statement<P> : Statement<[P]>;
+  exec(sql: string): void;
+}
+
+type SyncDatabase = NodeSqliteDatabaseLike | BetterSqliteDatabaseLike;
 
 /**
  * Duck-typed `@libsql/client` (`Client`) interface.
@@ -83,12 +96,17 @@ export interface LibsqlClientLike {
   execute(stmt: { sql: string; args?: readonly SqlValue[] }): Promise<LibsqlResultLike>;
 }
 
-export type SqliteDriverInput = SqliteDriver | NodeSqliteDatabaseLike | LibsqlClientLike;
+// Accept both the original readonly client and libsql's mutable argument arrays.
+interface LibsqlExecutor {
+  execute(stmt: { sql: string; args: SqlValue[] }): Promise<LibsqlResultLike>;
+}
+
+export type SqliteDriverInput = SqliteDriver | SyncDatabase | LibsqlExecutor;
 
 /**
  * Wraps a Node 22+ `node:sqlite` `DatabaseSync` or `better-sqlite3` `Database` into a `SqliteDriver`.
  */
-export function fromNodeSqlite(db: NodeSqliteDatabaseLike): SqliteDriver {
+export function fromNodeSqlite(db: SyncDatabase): SqliteDriver {
   return {
     get<T = Record<string, unknown>>(sql: string, params: readonly SqlValue[] = []): T | null {
       const row = db.prepare(sql).get(...params) as T | undefined;
@@ -114,24 +132,24 @@ export function fromNodeSqlite(db: NodeSqliteDatabaseLike): SqliteDriver {
 /**
  * Wraps a `@libsql/client` (`createClient(...)`) instance into a `SqliteDriver`.
  */
-export function fromLibsql(client: LibsqlClientLike): SqliteDriver {
+export function fromLibsql(client: LibsqlExecutor): SqliteDriver {
   return {
     async get<T = Record<string, unknown>>(
       sql: string,
       params: readonly SqlValue[] = [],
     ): Promise<T | null> {
-      const res = await client.execute({ sql, args: params });
+      const res = await client.execute({ sql, args: [...params] });
       return (res.rows[0] as T | undefined) ?? null;
     },
     async all<T = Record<string, unknown>>(
       sql: string,
       params: readonly SqlValue[] = [],
     ): Promise<T[]> {
-      const res = await client.execute({ sql, args: params });
+      const res = await client.execute({ sql, args: [...params] });
       return res.rows as T[];
     },
     async run(sql: string, params: readonly SqlValue[] = []): Promise<SqliteRunResult> {
-      const res = await client.execute({ sql, args: params });
+      const res = await client.execute({ sql, args: [...params] });
       return { changes: res.rowsAffected ?? 0 };
     },
   };
