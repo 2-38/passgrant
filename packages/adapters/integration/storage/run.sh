@@ -4,8 +4,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 app=$(mktemp -d "${TMPDIR:-/tmp}/passgrant-db.XXXXXXXX")
 cleanup() {
-  if [[ -f "$app/data/postmaster.pid" ]]; then
-    pg_ctl -D "$app/data" -m fast -w stop
+  local result=$? status=0
+  if [[ -f "$app/data/postmaster.pid" ]] && ! pg_ctl -D "$app/data" -m fast -w stop; then
+    pg_ctl -D "$app/data" status || status=$?
+    # Only status 3 confirms the server is not running.
+    if (( status != 3 )); then
+      echo "Cannot confirm PostgreSQL shutdown. Preserving $app" >&2
+      exit "$(( result == 0 ? 1 : result ))"
+    fi
   fi
   rm -rf "$app"
 }
