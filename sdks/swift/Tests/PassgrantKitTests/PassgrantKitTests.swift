@@ -104,6 +104,13 @@ private actor MockPasskeyProvider: PassgrantPasskeyProvider {
     }
 }
 
+private final class RequestCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func increment() { lock.withLock { value += 1 } }
+    var count: Int { lock.withLock { value } }
+}
+
 // MARK: - Helpers
 
 private func loadConformanceVectors() throws -> PassgrantJSONValue {
@@ -144,6 +151,9 @@ private func makeMockClient(
 }
 
 private func makeValidApprovalJSON(
+    approvalId: String = "apr_test_001",
+    status: PassgrantApprovalStatus = .pending,
+    revoked: Bool = false,
     actionDigest: String = "6zwa09V0IY9GjSVM8jJU_VhMXoYIaPNuTGAuxha1PQk",
     verificationCode: String = "KHPP-59FT",
     challengeOverride: String? = nil,
@@ -153,10 +163,10 @@ private func makeValidApprovalJSON(
     let rootMandateId = "mnd_root_001"
     let revokeChallenge = revokeChallengeOverride ?? PassgrantDigest.computeRevokeChallenge(mandateId: rootMandateId)
     let record = PassgrantApprovalRecord(
-        approvalId: "apr_test_001",
+        approvalId: approvalId,
         rootMandateId: rootMandateId,
         mandateId: "sub_child_001",
-        rootMandateRevoked: false,
+        rootMandateRevoked: revoked,
         revokeChallenge: revokeChallenge,
         agentName: "nightly-release-bot",
         agentJkt: "FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk",
@@ -174,7 +184,7 @@ private func makeValidApprovalJSON(
             risk: .high,
             fields: [PassgrantActionSummaryField(label: "Release", value: "v2.4.0")]
         ),
-        status: .pending,
+        status: status,
         createdAt: 1766200000,
         expiresAt: 1766200300,
         webauthn: PassgrantWebAuthnOptions(
@@ -335,6 +345,13 @@ struct PassgrantPushPayloadTests {
 
     @Test("Rejects push payloads containing forbidden secrets, bad URLs, or mismatched verification codes")
     func testRejectsUnsafeAPNsPayloads() {
+        for value: Any in ["bad", 1.5, true] {
+            #expect(throws: PassgrantError.self) {
+                try PassgrantPushPayload.parse(userInfo: [
+                    "passgrant": ["v": 1, "approvalId": "apr_demo", "expiresAt": value] as [String: Any]
+                ])
+            }
+        }
         // Forbidden secret key
         let withSecret: [AnyHashable: Any] = [
             "passgrant": [
@@ -389,6 +406,74 @@ struct PassgrantPushPayloadTests {
 
 @Suite("PassgrantApproverClient and Tamper Rejection")
 struct PassgrantApproverClientTests {
+    @Test("Notification opens only a matching, live approval without invoking a passkey")
+    func testFetchApprovalFromPush() async throws {
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("push-example.json")
+        let fields = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: fixture))
+        let full = try PassgrantPushPayload.parse(userInfo: ["passgrant": fields])
+        let minimal = try PassgrantPushPayload.parse(userInfo: [
+            "passgrant": ["v": 1, "approvalId": full.approvalId] as [String: Any]
+        ])
+        let data = try makeValidApprovalJSON(approvalId: full.approvalId)
+        let provider = MockPasskeyProvider()
+        let counter = RequestCounter()
+        let id = UUID().uuidString
+        defer { MockURLProtocol.unregister(id: id) }
+        let client = makeMockClient(testId: id, passkeyProvider: provider) { request in
+            counter.increment()
+            #expect(request.httpMethod == "GET")
+            #expect(request.url?.absoluteString == "https://passgrant.example/approvals/apr_demo_001")
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+        }
+        let expiry = try #require(full.expiresAt)
+        for push in [minimal, full] {
+            let record = try await client.fetchApprovalFromPush(push) { expiry - 1 }
+            #expect(record.approvalId == full.approvalId)
+        }
+        let mismatches: [PassgrantPushPayload] = [
+            .init(approvalId: full.approvalId, rpId: "PASSGRANT.example"),
+            .init(approvalId: full.approvalId, verificationCode: "2222-2222"),
+            .init(approvalId: full.approvalId, actionDigest: "AAAA"),
+            .init(approvalId: full.approvalId, expiresAt: expiry + 1)
+        ]
+        for push in mismatches {
+            await #expect(throws: PassgrantError.self) {
+                try await client.fetchApprovalFromPush(push) { expiry - 1 }
+            }
+        }
+        await #expect(throws: PassgrantError.self) {
+            try await client.fetchApprovalFromPush(minimal) { expiry }
+        }
+        await #expect(throws: PassgrantError.self) {
+            try await client.fetchApprovalFromPush(.init(approvalId: "..")) { expiry - 1 }
+        }
+        #expect(counter.count == 3 + mismatches.count)
+        #expect(await provider.requests.isEmpty)
+    }
+
+    @Test("Notification rejects a different record, completed or revoked approval")
+    func testUnavailableRecords() async throws {
+        let push = PassgrantPushPayload(approvalId: "apr_test_001")
+        for data in try [
+            makeValidApprovalJSON(approvalId: "apr_other"),
+            makeValidApprovalJSON(status: .approved),
+            makeValidApprovalJSON(revoked: true),
+            makeValidApprovalJSON(userVerification: "preferred")
+        ] {
+            let id = UUID().uuidString
+            defer { MockURLProtocol.unregister(id: id) }
+            let client = makeMockClient(testId: id) { request in
+                (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+            }
+            await #expect(throws: PassgrantError.self) {
+                try await client.fetchApprovalFromPush(push) { 1766200299 }
+            }
+        }
+    }
+
     @Test("Full fetch -> approve -> reject -> kill switch flow with MockURLProtocol and MockPasskeyProvider")
     func testFullApproverFlow() async throws {
         let testId = UUID().uuidString

@@ -41,18 +41,19 @@ object FcmPayloadParser {
             throw PassgrantError.InvalidPushPayload("approvalUrl must use https (got '$approvalUrl')")
         }
 
-        val rpId = (data["rpId"] ?: data["rp_id"])?.trim()?.takeIf { it.isNotEmpty() }
+        fun hint(key: String, alias: String): String? {
+            val value = (data[key] ?: data[alias])?.trim() ?: return null
+            if (value.isEmpty()) throw PassgrantError.InvalidPushPayload("Empty field '$key'")
+            return value
+        }
 
-        val verificationCode = (data["verificationCode"] ?: data["verification_code"])
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
+        val rpId = hint("rpId", "rp_id")
+        val verificationCode = hint("verificationCode", "verification_code")
         if (verificationCode != null && !isValidVerificationCode(verificationCode)) {
             throw PassgrantError.InvalidPushPayload("Invalid verificationCode format '$verificationCode'")
         }
 
-        val actionDigest = (data["actionDigest"] ?: data["action_digest"])
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
+        val actionDigest = hint("actionDigest", "action_digest")
         if (actionDigest != null) {
             Base64Url.decode(actionDigest)
             if (verificationCode != null) {
@@ -63,7 +64,7 @@ object FcmPayloadParser {
             }
         }
 
-        val expiresAt = (data["expiresAt"] ?: data["expires_at"])?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+        val expiresAt = hint("expiresAt", "expires_at")?.let { raw ->
             raw.toLongOrNull() ?: throw PassgrantError.InvalidPushPayload("Invalid expiresAt '$raw'")
         }
 

@@ -20,7 +20,7 @@ Response (`200 OK`, `Cache-Control: no-store`):
 
 ```json
 {
-  "approvalId": "apr_...",
+  "approvalId": "apr_demo_001",
   "rootMandateId": "mnd_...",
   "mandateId": "sub_...",
   "rootMandateRevoked": false,
@@ -127,7 +127,17 @@ The native Passkey assertion challenge MUST equal `revokeChallenge` (`base64url(
 
 ## 3. Push Notification Payload Contract (APNs / FCM)
 
-Servers invoke `onApprovalRequested(record)` to fan out to APNs, FCM, and Web Push simultaneously using a minimal zero-secret envelope:
+`@passgrant/core` invokes the configured `onApprovalRequested(record)` callback. The application chooses the delivery channel and builds its payload. The Web Push helper accepts a caller-provided payload. The site's Web Push message has an ID, URL, verification code, title and body, but no native version field. Build the versioned envelope below in your sender. Never serialize the entire record.
+
+### Loading a record on tap
+
+All three clients expose `fetchApprovalFromPush` on the client instance. Pass the result of `PassgrantPushPayload.parse(userInfo:)`, `FcmPayloadParser.parse(data)` or `parsePushPayload(notification)`. See the [installation and usage examples](../sdks/README.md) and [shared test fields](../sdks/push-example.json).
+
+- The minimal APNs envelope is `{"passgrant":{"v":1,"approvalId":"apr_demo_001"}}`. For FCM use `{"passgrant_v":"1","approvalId":"apr_demo_001"}` as the data map. The ID uses the core ID alphabet (`A-Z a-z 0-9 _ -`). A version and ID identify a record but cannot independently confirm its digest.
+- The client issues one `GET /approvals/:id` against the administrator-configured base URL. Never use `approvalUrl` or alert text to choose a server or populate the review screen. Configure transports to refuse redirects, especially custom KMP transports and native networking layers that ignore fetch redirect options.
+- The client runs the existing `fetchApproval` integrity checks and requires the returned ID to match. Any supplied `actionDigest`, `verificationCode`, `rpId` (compared with `webauthn.rpId`) and `expiresAt` must match exactly after parsing. String comparisons are case-sensitive. Omit unused fields. Empty, malformed or fractional hints are invalid.
+- Time is integer Unix seconds, including decimal strings in FCM. After fetching, the client reads the clock (`nowSeconds` in tests). It returns a record only if its status is `pending`, its root is unrevoked and `expiresAt > nowSeconds()`. Equality is expired. The shared example uses a fixed test clock of 1766200299.
+- Clear stale UI on failure. Show the fetched action, summary and code. Recheck availability before acting if the screen stays open. Only an explicit choice after review may start the existing passkey and decision flow. This lookup never signs, decides or revokes.
 
 ### APNs Payload
 
@@ -144,8 +154,8 @@ Servers invoke `onApprovalRequested(record)` to fan out to APNs, FCM, and Web Pu
   },
   "passgrant": {
     "v": 1,
-    "approvalId": "apr_...",
-    "approvalUrl": "https://approve.example/approve/apr_...",
+    "approvalId": "apr_demo_001",
+    "approvalUrl": "https://approve.example/approve/apr_demo_001",
     "verificationCode": "K7M2-P9QX",
     "expiresAt": 1766200300
   }
@@ -161,8 +171,8 @@ Servers invoke `onApprovalRequested(record)` to fan out to APNs, FCM, and Web Pu
     "android": { "priority": "HIGH" },
     "data": {
       "passgrant_v": "1",
-      "approvalId": "apr_...",
-      "approvalUrl": "https://approve.example/approve/apr_...",
+      "approvalId": "apr_demo_001",
+      "approvalUrl": "https://approve.example/approve/apr_demo_001",
       "verificationCode": "K7M2-P9QX",
       "title": "Deploy v2.6.0 to production",
       "expiresAt": "1766200300"

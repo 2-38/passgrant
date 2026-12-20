@@ -5,12 +5,14 @@ on:
     branches: [main]
     paths:
       - "sdks/**"
+      - "Package.swift"
       - "conformance/vectors.json"
       - ".github/workflows/sdks-ci.yml"
   pull_request:
     branches: [main]
     paths:
       - "sdks/**"
+      - "Package.swift"
       - "conformance/vectors.json"
       - ".github/workflows/sdks-ci.yml"
 
@@ -28,6 +30,9 @@ jobs:
 
       - name: Print Swift version
         run: swift --version
+
+      - name: Run a separate SwiftPM client of the repository package
+        run: swift run --package-path sdks/examples/swift PushExample
 
       - name: Build and test PassgrantKit
         working-directory: sdks/swift
@@ -106,3 +111,15 @@ jobs:
           npm run typecheck
           npm run build
           npm test
+
+      - name: Exercise the packed SDK from a separate project
+        working-directory: sdks/react-native
+        run: |
+          consumer="$(mktemp -d)"
+          npm pack --pack-destination "$consumer"
+          mkdir "$consumer/examples"
+          cp ../examples/push.mjs "$consumer/examples/"
+          cp ../push-example.json "$consumer/"
+          cd "$consumer"
+          npm install --no-audit --no-fund ./passgrant-react-native-*.tgz react@19
+          node examples/push.mjs

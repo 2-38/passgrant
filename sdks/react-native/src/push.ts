@@ -43,14 +43,12 @@ function readOptionalString(obj: Record<string, unknown>, ...keys: string[]): st
 function readOptionalNumber(obj: Record<string, unknown>, ...keys: string[]): number | undefined {
   for (const key of keys) {
     const val = obj[key];
-    if (typeof val === "number" && Number.isFinite(val)) return Math.trunc(val);
-    if (typeof val === "string" && val.trim().length > 0) {
-      const parsed = Number(val.trim());
-      if (!Number.isFinite(parsed)) {
-        throw new PassgrantError("invalid_push_payload", `Invalid numeric field '${key}'`);
-      }
-      return Math.trunc(parsed);
+    if (val === undefined) continue;
+    const parsed = typeof val === "string" && /^[+-]?\d+$/.test(val.trim()) ? Number(val) : val;
+    if (typeof parsed !== "number" || !Number.isSafeInteger(parsed)) {
+      throw new PassgrantError("invalid_push_payload", `Invalid integer field '${key}'`);
     }
+    return parsed;
   }
   return undefined;
 }
@@ -159,8 +157,15 @@ export function parsePushPayload(raw: unknown): PushPayload {
 
   const rawApprovalUrl = readOptionalString(source, "approvalUrl", "approval_url");
   const approvalUrl = rawApprovalUrl ? validateSafeUrl(rawApprovalUrl) : undefined;
-  const rpId = readOptionalString(source, "rpId", "rp_id");
-  const verificationCode = readOptionalString(source, "verificationCode", "verification_code");
+  function hint(...keys: string[]): string | undefined {
+    const value = readOptionalString(source, ...keys);
+    if (!value && keys.some((key) => key in source)) {
+      throw new PassgrantError("invalid_push_payload", `Invalid string field '${keys[0]}'`);
+    }
+    return value;
+  }
+  const rpId = hint("rpId", "rp_id");
+  const verificationCode = hint("verificationCode", "verification_code");
   if (verificationCode && !VCODE_PATTERN.test(verificationCode)) {
     throw new PassgrantError(
       "invalid_push_payload",
@@ -168,7 +173,7 @@ export function parsePushPayload(raw: unknown): PushPayload {
     );
   }
 
-  const actionDigest = readOptionalString(source, "actionDigest", "action_digest");
+  const actionDigest = hint("actionDigest", "action_digest");
   if (actionDigest) {
     base64UrlDecode(actionDigest);
     if (verificationCode) {

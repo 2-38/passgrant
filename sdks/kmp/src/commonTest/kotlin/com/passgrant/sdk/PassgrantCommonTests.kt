@@ -20,7 +20,7 @@ internal fun runSuspendTest(block: suspend () -> Unit) {
     requireNotNull(outcome) { "Suspend test did not complete synchronously" }.getOrThrow()
 }
 
-private class RecordingPasskeyAuthenticator : PasskeyAuthenticator {
+internal class RecordingPasskeyAuthenticator : PasskeyAuthenticator {
     val requests = mutableListOf<PasskeyRequest>()
 
     override suspend fun assert(request: PasskeyRequest): WebAuthnAssertionPayload {
@@ -36,7 +36,7 @@ private class RecordingPasskeyAuthenticator : PasskeyAuthenticator {
     }
 }
 
-private fun buildApprovalJson(
+internal fun buildApprovalJson(
     actionDigest: String = "6zwa09V0IY9GjSVM8jJU_VhMXoYIaPNuTGAuxha1PQk",
     verificationCode: String = "KHPP-59FT",
     challenge: String = actionDigest,

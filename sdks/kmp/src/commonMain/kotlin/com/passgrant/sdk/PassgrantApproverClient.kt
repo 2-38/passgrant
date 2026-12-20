@@ -11,6 +11,31 @@ class PassgrantApproverClient(
 ) {
     val baseUrl: String = baseUrl.trimEnd('/')
 
+    /** Loads a pending record for display only. The clock returns Unix seconds. */
+    @OptIn(kotlin.time.ExperimentalTime::class)
+    suspend fun fetchApprovalFromPush(
+        push: PushNotificationPayload,
+        nowSeconds: () -> Long = { kotlin.time.Clock.System.now().epochSeconds }
+    ): ApprovalRecord {
+        if (push.version != 1 || !Regex("[A-Za-z0-9_-]+").matches(push.approvalId)) {
+            throw PassgrantError.InvalidPushPayload("Invalid push version or approval ID")
+        }
+        val record = fetchApproval(push.approvalId, expectedActionDigest = push.actionDigest)
+        if (record.approvalId != push.approvalId ||
+            (push.rpId != null && push.rpId != record.webauthn.rpId) ||
+            (push.verificationCode != null && push.verificationCode != record.verificationCode) ||
+            (push.expiresAt != null && push.expiresAt != record.expiresAt)
+        ) {
+            throw PassgrantError.InvalidPushPayload("Notification does not match approval")
+        }
+        if (record.status != ApprovalStatus.PENDING || record.rootMandateRevoked ||
+            record.expiresAt > 9_007_199_254_740_991L || record.expiresAt <= nowSeconds()
+        ) {
+            throw PassgrantError.InvalidPushPayload("Approval is unavailable")
+        }
+        return record
+    }
+
     /**
      * Fetches `GET /approvals/:approvalId` and verifies all local cryptographic invariants
      * (`webauthn.challenge == actionDigest`, `UV == "required"`, `verificationCode`,

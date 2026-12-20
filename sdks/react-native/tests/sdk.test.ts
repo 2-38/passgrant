@@ -409,3 +409,59 @@ describe("PassgrantApproverClient and tamper rejections", () => {
     ).rejects.toMatchObject({ code: "revoke_challenge_mismatch" });
   });
 });
+
+describe("fetchApprovalFromPush", () => {
+  const fields = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../push-example.json"), "utf8"));
+  const full = parsePushPayload({ passgrant: fields });
+  const minimal = parsePushPayload({ data: { passgrant_v: "1", approvalId: full.approvalId } });
+  const record = makeApprovalRecord({ approvalId: full.approvalId });
+  const now = () => record.expiresAt - 1;
+
+  it("rejects malformed hints instead of dropping or truncating them", () => {
+    for (const patch of [{ expiresAt: 1.5 }, { expiresAt: true }, { rpId: "" }, { actionDigest: 42 }]) {
+      expect(() => parsePushPayload({ data: { ...fields, ...patch } })).toThrow(PassgrantError);
+    }
+  });
+
+  it("uses only the configured API, with one GET and no passkey request per lookup", async () => {
+    const { driver, requests } = makeMockDriver();
+    let calls = 0;
+    let body = record;
+    const client = new PassgrantApproverClient({
+      baseUrl: "https://passgrant.example/api/",
+      passkeyDriver: driver,
+      fetch: async (url, init) => {
+        calls++;
+        expect(url).toBe("https://passgrant.example/api/approvals/apr_demo_001");
+        expect(init?.method).toBe("GET");
+        expect(init?.redirect).toBe("error");
+        return Response.json(body);
+      },
+    });
+    for (const push of [minimal, full, parsePushPayload({ content: { data: fields } })]) {
+      await expect(client.fetchApprovalFromPush(push, now)).resolves.toEqual(record);
+    }
+    for (const patch of [
+      { rpId: "PASSGRANT.example" },
+      { verificationCode: "2222-2222" },
+      { actionDigest: "AAAA" },
+      { expiresAt: record.expiresAt + 1 },
+    ]) {
+      await expect(client.fetchApprovalFromPush({ ...minimal, ...patch }, now)).rejects.toThrow(PassgrantError);
+    }
+    await expect(client.fetchApprovalFromPush(minimal, () => record.expiresAt)).rejects.toThrow(PassgrantError);
+    await expect(client.fetchApprovalFromPush({ ...minimal, approvalId: ".." }, now)).rejects.toThrow(PassgrantError);
+    expect(calls).toBe(8);
+    for (body of [
+      makeApprovalRecord(),
+      makeApprovalRecord({ ...record, status: "approved" }),
+      { ...record, rootMandateRevoked: true },
+      { ...record, webauthn: { ...record.webauthn, challenge: "AAAA" } },
+      { ...record, expiresAt: NaN },
+    ]) {
+      await expect(client.fetchApprovalFromPush(minimal, now)).rejects.toThrow(PassgrantError);
+    }
+    expect(calls).toBe(13);
+    expect(requests).toHaveLength(0);
+  });
+});
