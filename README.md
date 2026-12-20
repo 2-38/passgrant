@@ -5,9 +5,13 @@
 
 # passgrant
 
-**Let an AI agent check its API permissions without prompting you. Review each production deployment in your browser and approve it with your passkey.**
+**Choose what an AI agent can do and for how long, then sign the grant with your passkey.**
 
-passgrant provides an open protocol and SDKs for delegating API access to AI agents. You choose which actions need approval and sign a time-limited grant with your passkey. The agent signs requests with its own key, so you don't have to share a long-lived API key.
+For example, let the agent check its own permissions without prompting you, but require your passkey in the browser for every production deployment.
+
+[Try it in your browser with a passkey](https://passgrant.2-38.com/#sandbox) · [Run locally without a passkey](#quick-start) · [Protocol spec](./SPEC.md)
+
+passgrant provides an open protocol and SDKs for delegating API access. The agent signs requests with its own key, so you don't have to share a long-lived API key.
 
 <a id="1-minute-quickstart"></a>
 <a id="run-the-complete-10-step-reference-demo"></a>
