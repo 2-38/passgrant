@@ -1,0 +1,179 @@
+name: Release Standalone CLI & WASM
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (build, hash, and attest without publishing a GitHub Release)"
+        type: boolean
+        default: true
+      tag_name:
+        description: "Version label used during dry-run artifact naming"
+        type: string
+        default: "v0.1.0-dryrun"
+
+permissions:
+  contents: read
+
+jobs:
+  build-cli:
+    name: Build CLI (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            musl: false
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            musl: true
+          - target: aarch64-apple-darwin
+            os: macos-14
+            musl: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release version label
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ inputs.tag_name || 'v0.1.0-dryrun' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install musl-tools (Linux musl static target)
+        if: matrix.musl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Setup Rust toolchain (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-cli-${{ matrix.target }}
+
+      - name: Build release passgrant CLI
+        run: cargo build --release --locked -p passgrant-cli --target ${{ matrix.target }}
+
+      - name: Verify conformance vectors with built CLI binary
+        run: |
+          BIN="target/${{ matrix.target }}/release/passgrant"
+          ls -lh "$BIN"
+          "$BIN" verify-vectors conformance/vectors.json
+
+      - name: Package CLI archive
+        shell: bash
+        run: |
+          STAGE="dist/passgrant-${{ steps.meta.outputs.tag }}-${{ matrix.target }}"
+          mkdir -p "$STAGE"
+          cp "target/${{ matrix.target }}/release/passgrant" "$STAGE/passgrant"
+          chmod +x "$STAGE/passgrant"
+          cp LICENSE README.md "$STAGE/"
+          tar -C dist -czf "dist/passgrant-${{ steps.meta.outputs.tag }}-${{ matrix.target }}.tar.gz" \
+            "passgrant-${{ steps.meta.outputs.tag }}-${{ matrix.target }}"
+
+      - name: Upload CLI release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist/passgrant-*.tar.gz
+          retention-days: 7
+
+  build-wasm:
+    name: Build WASM (wasm32-unknown-unknown)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release version label
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ inputs.tag_name || 'v0.1.0-dryrun' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Rust toolchain (wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Rust cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-wasm
+
+      - name: Build passgrant-wasm
+        run: cargo build --release --locked -p passgrant-wasm --target wasm32-unknown-unknown
+
+      - name: Package WASM archive
+        shell: bash
+        run: |
+          STAGE="dist/passgrant-wasm-${{ steps.meta.outputs.tag }}-wasm32-unknown-unknown"
+          mkdir -p "$STAGE"
+          cp "target/wasm32-unknown-unknown/release/passgrant_wasm.wasm" "$STAGE/passgrant_wasm.wasm"
+          cp LICENSE README.md "$STAGE/"
+          ls -lh "$STAGE/passgrant_wasm.wasm"
+          tar -C dist -czf "dist/passgrant-wasm-${{ steps.meta.outputs.tag }}-wasm32-unknown-unknown.tar.gz" \
+            "passgrant-wasm-${{ steps.meta.outputs.tag }}-wasm32-unknown-unknown"
+
+      - name: Upload WASM release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-wasm32-unknown-unknown
+          path: dist/passgrant-wasm-*.tar.gz
+          retention-days: 7
+
+  release:
+    name: Checksums, Artifact Attestation & GitHub Release
+    needs: [build-cli, build-wasm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download all release archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate and verify SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          ls -lh
+          sha256sum *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Generate GitHub Artifact Attestations
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-assets/*
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

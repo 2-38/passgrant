@@ -1,0 +1,29 @@
+{
+  "name": "passgrant-site",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Live interactive Passkey sandbox, documentation, and read-only SEP-2640 MCP server for passgrant (https://passgrant.2-38.com)",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build:assets": "node scripts/build-assets.mjs",
+    "build": "npm run build:assets && tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build:assets && vitest run",
+    "test:e2e": "npm run build:assets && playwright test",
+    "check": "npm run build && npm test",
+    "dev": "npm run build:assets && wrangler dev --port 8787"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250901.0",
+    "@playwright/test": "1.63.0",
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.28.0",
+    "typescript": "^5.8.3",
+    "vitest": "5.1.2"
+  }
+}
