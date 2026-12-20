@@ -1,0 +1,10 @@
+{
+  "name": "Passgrant Approver",
+  "short_name": "Passgrant",
+  "description": "Passkey-anchored AI agent step-up approval and emergency kill switch",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f7fc",
+  "theme_color": "#004dc4",
+  "icons": []
+}

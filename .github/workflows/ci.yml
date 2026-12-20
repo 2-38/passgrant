@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build, Typecheck, Unit, Cross-Language, E2E & Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Audit npm dependencies (0 vulnerabilities required)
+        run: npm audit
+
+      - name: Verify zero external runtime dependencies
+        run: |
+          node -e '
+          const fs = require("fs");
+          for (const pkg of ["core", "approver-web", "prf-vault", "provenance"]) {
+            const j = JSON.parse(fs.readFileSync(`packages/${pkg}/package.json`, "utf8"));
+            const deps = Object.keys(j.dependencies || {});
+            if (deps.length !== 0) {
+              throw new Error(`packages/${pkg} must have 0 runtime deps, got: ${deps.join(",")}`);
+            }
+          }
+          const mcp = JSON.parse(fs.readFileSync("packages/mcp/package.json", "utf8"));
+          const mcpDeps = Object.keys(mcp.dependencies || {});
+          if (mcpDeps.some((d) => !d.startsWith("@passgrant/"))) {
+            throw new Error(`packages/mcp has external runtime deps: ${mcpDeps.join(",")}`);
+          }
+          console.log("Zero external runtime dependencies verified!");
+          '
+
+      - name: Build, Typecheck, Vitest & Python Conformance Suite
+        run: npm run check
+
+      - name: Run 10-step Reference Server E2E Demo
+        run: npm run demo
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright Real-Browser CDP WebAuthn E2E
+        run: npm run test:e2e

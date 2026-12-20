@@ -1,0 +1,20 @@
+{
+  "name": "@passgrant/provenance",
+  "version": "0.1.0",
+  "description": "Fail-closed GitHub Release build manifest generator and live HTTPS byte-exact provenance verifier",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "name": "passgrant",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Passkey-anchored AI agent delegation & asynchronous step-up approval protocol and zero-dependency SDK",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "examples/*"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "tsc -b packages/core packages/approver-web packages/mcp packages/prf-vault packages/provenance examples/reference-server",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:python": "python3 -m unittest discover -s python/tests -v",
+    "test:e2e": "playwright test",
+    "demo": "node examples/reference-server/dist/demo.js",
+    "check": "npm run build && npm run typecheck && npm test && npm run test:python"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vitest": "5.1.2"
+  }
+}

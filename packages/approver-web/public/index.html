@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#004dc4" />
+    <title>passgrant — Step-Up Approval</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="stylesheet" href="/assets/kan-ui.css" />
+    <link rel="stylesheet" href="/assets/approver.css" />
+  </head>
+  <body>
+    <header class="kan-header">
+      <div class="kan-header-inner">
+        <a class="kan-wordmark" href="/">
+          <span class="kan-logo-tile" aria-hidden="true">
+            <svg class="pg-logo-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M12 2L4 5v6c0 5.5 3.4 10.6 8 12 4.6-1.4 8-6.5 8-12V5l-8-3z" />
+              <path d="M9 12l2 2 4-4" />
+            </svg>
+          </span>
+          <span>passgrant<span class="kan-brand-dot">.</span></span>
+        </a>
+        <div class="kan-header-actions">
+          <div class="kan-lang-switch" role="group" aria-label="Language">
+            <button class="kan-lang-btn" id="lang-ja" type="button" aria-pressed="true" data-lang="ja">日本語</button>
+            <button class="kan-lang-btn" id="lang-en" type="button" aria-pressed="false" data-lang="en">EN</button>
+          </div>
+          <button class="kan-btn kan-btn-secondary pg-header-theme-btn" id="theme-toggle" type="button" aria-label="Toggle theme">Dark</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="pg-main">
+      <div class="pg-stack-lg">
+        <section class="pg-hero-head">
+          <div class="pg-badge-row">
+            <span class="kan-status-chip" id="status-chip" data-state="idle">待機中</span>
+            <span class="kan-badge kan-badge-info" id="expires-badge" hidden></span>
+          </div>
+          <h1 class="pg-hero-title" id="page-title">エージェント実行承認</h1>
+          <p class="pg-hero-subtitle" id="page-subtitle">操作内容と確認コードを確認し、パスキーで承認または拒否してください。</p>
+        </section>
+
+        <div class="kan-alert kan-alert-info" id="banner-alert" role="status" hidden>
+          <div class="kan-alert-body">
+            <div class="kan-alert-title" id="banner-title"></div>
+            <p id="banner-message"></p>
+          </div>
+        </div>
+
+        <section class="kan-card" id="approval-card" hidden>
+          <div class="kan-card-head">
+            <h2 id="summary-heading">要求された操作</h2>
+            <span class="kan-badge" id="risk-badge" hidden></span>
+          </div>
+          <div class="kan-card-body kan-stack">
+            <div class="pg-vcode-well" aria-live="polite">
+              <span class="pg-vcode-label" id="vcode-label">確認コード</span>
+              <span class="pg-vcode-value" id="vcode-value">---- ----</span>
+              <p class="pg-vcode-hint" id="vcode-hint">エージェント画面に表示されたコードと一致するか確認してください。</p>
+            </div>
+
+            <div class="kan-stack">
+              <h3 class="pg-summary-title" id="action-title"></h3>
+              <p class="pg-summary-desc" id="action-description" hidden></p>
+            </div>
+
+            <dl class="pg-kv-list" id="action-kv-list"></dl>
+
+            <details class="pg-digest-box" id="digest-details">
+              <summary class="pg-digest-summary">
+                <span id="digest-label">Action Digest (WYSIWYS)</span>
+                <span class="pg-mono" id="digest-short"></span>
+              </summary>
+              <p class="pg-digest-full" id="digest-full"></p>
+            </details>
+
+            <div class="pg-actions-grid" id="decision-actions">
+              <button class="kan-btn kan-btn-primary kan-btn-lg" id="approve-btn" type="button">
+                <svg class="pg-icon-inline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                  <path d="M12 2L4 5v6c0 5.5 3.4 10.6 8 12 4.6-1.4 8-6.5 8-12V5l-8-3z" />
+                  <path d="M9 12l2 2 4-4" />
+                </svg>
+                <span id="approve-btn-text">パスキーで承認</span>
+              </button>
+              <button class="kan-btn kan-btn-danger kan-btn-lg" id="reject-btn" type="button">
+                <svg class="pg-icon-inline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                  <circle cx="12" cy="12" r="10" />
+                  <path d="M15 9l-6 6M9 9l6 6" />
+                </svg>
+                <span id="reject-btn-text">拒否する</span>
+              </button>
+            </div>
+          </div>
+          <div class="kan-card-footer pg-footer-meta">
+            <span id="footer-mandate-label">Root Mandate</span>
+            <span class="pg-mono" id="footer-mandate-id"></span>
+          </div>
+        </section>
+
+        <section class="kan-card pg-kill-card" id="kill-switch-card" hidden>
+          <div class="kan-card-head pg-kill-head">
+            <h2 class="pg-kill-title" id="kill-title">緊急停止（Root Mandate 失効）</h2>
+          </div>
+          <div class="kan-card-body kan-stack">
+            <p class="pg-kill-copy" id="kill-description">この Root Mandate を失効すると、オフライン発行されたすべてのサブエージェント委任も即座に無効になります。</p>
+            <button class="kan-btn kan-btn-danger-solid kan-btn-block" id="kill-open-btn" type="button">Root Mandate を即時失効</button>
+          </div>
+        </section>
+
+        <section class="kan-card" id="home-card" hidden>
+          <div class="kan-card-head">
+            <h2 id="home-heading">Passgrant 承認クライアント</h2>
+            <span class="kan-badge kan-badge-info">v0.1</span>
+          </div>
+          <div class="kan-card-body kan-stack">
+            <p class="pg-empty-note" id="home-description">AI エージェントが Step-Up 承認（HTTP 428）を要求すると、専用の承認 URL（/approve/:id）が開きます。</p>
+            <div class="kan-field">
+              <label class="kan-label" for="manual-approval-id" id="manual-id-label">承認 ID を直接開く</label>
+              <div class="kan-copy-row">
+                <input class="kan-input" id="manual-approval-id" type="text" placeholder="apr_..." autocomplete="off" />
+                <button class="kan-btn kan-btn-primary" id="manual-open-btn" type="button">開く</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <dialog class="kan-dialog" id="kill-dialog" aria-labelledby="kill-dialog-title">
+      <div class="kan-dialog-head">
+        <h3 class="kan-dialog-title" id="kill-dialog-title">Root Mandate を失効しますか？</h3>
+      </div>
+      <div class="kan-dialog-body">
+        <p id="kill-dialog-body">パスキーで確認すると、この Root Mandate と配下のすべての Sub-Mandate が O(1) で即時無効化されます。この操作は取り消せません。</p>
+      </div>
+      <div class="kan-dialog-actions">
+        <button class="kan-btn kan-btn-secondary" id="kill-cancel-btn" type="button">キャンセル</button>
+        <button class="kan-btn kan-btn-danger-solid" id="kill-confirm-btn" type="button">パスキーで即時失効</button>
+      </div>
+    </dialog>
+
+    <script src="/assets/approver.js" defer></script>
+  </body>
+</html>

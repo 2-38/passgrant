@@ -1,0 +1,16 @@
+{
+  "name": "@passgrant/reference-server",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Web Standard / Cloudflare Workers compatible Passgrant reference server and E2E demo",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@passgrant/approver-web": "0.1.0",
+    "@passgrant/core": "0.1.0"
+  },
+  "scripts": {
+    "start": "node start.mjs",
+    "demo": "node dist/demo.js"
+  }
+}

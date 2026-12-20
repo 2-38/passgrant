@@ -1,0 +1,24 @@
+{
+  "name": "@passgrant/core",
+  "version": "0.1.0",
+  "description": "Zero-dependency Passkey-anchored AI agent delegation & asynchronous step-up approval protocol core SDK",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./web-push": {
+      "types": "./dist/web-push/index.d.ts",
+      "import": "./dist/web-push/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

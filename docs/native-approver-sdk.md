@@ -1,0 +1,174 @@
+# Passgrant Native Approver SDK Contract (Phase 2)
+
+This document defines the shared protocol contract for official Phase 2 native mobile approver SDK plugins:
+
+- **`PassgrantKit`** (Swift / iOS / macOS — `AuthenticationServices`)
+- **`passgrant-kmp`** (Kotlin Multiplatform / Android — `androidx.credentials.CredentialManager`)
+- **`@passgrant/react-native`** (React Native / Expo bridge wrapping `PassgrantKit` and `passgrant-kmp`)
+
+All native plugins communicate with the exact same HTTP/JSON endpoints exposed by `@passgrant/core` (`PassgrantServer.handleProtocolRequest`), requiring zero backend changes when upgrading from `@passgrant/approver-web` PWA to native mobile apps.
+
+---
+
+## 1. Common HTTP / JSON Contract
+
+### 1.1 Fetch Pending Approval
+
+`GET /approvals/:approvalId`
+
+Response (`200 OK`, `Cache-Control: no-store`):
+
+```json
+{
+  "approvalId": "apr_...",
+  "rootMandateId": "mnd_...",
+  "mandateId": "sub_...",
+  "rootMandateRevoked": false,
+  "revokeChallenge": "<base64url SHA-256('passgrant:revoke:v1:' || rootMandateId)>",
+  "agentName": "Nightly Release Bot",
+  "agentJkt": "<RFC 7638 JWK Thumbprint>",
+  "verificationCode": "XXXX-XXXX",
+  "actionDigest": "<base64url SHA-256('passgrant:action:v1:' || JCS(actionInput))>",
+  "method": "POST",
+  "path": "/api/v1/deployments",
+  "scope": "deployments:prod",
+  "summary": {
+    "title": "Deploy v2.6.0 to production",
+    "description": "Production rollout requested via delegated mandate.",
+    "resource": "cluster/production",
+    "amount": "4,800 JPY",
+    "risk": "high",
+    "fields": [
+      { "label": "Release", "value": "v2.6.0" }
+    ]
+  },
+  "status": "pending",
+  "createdAt": 1766200000,
+  "expiresAt": 1766200300,
+  "webauthn": {
+    "rpId": "example.com",
+    "challenge": "<equals actionDigest>",
+    "userVerification": "required",
+    "timeout": 300000,
+    "allowCredentials": [
+      { "type": "public-key", "id": "<base64url credentialId>" }
+    ]
+  }
+}
+```
+
+### 1.2 Submit Decision (Approve / Reject)
+
+`POST /approvals/:approvalId/decide`
+
+Request body:
+
+```json
+{
+  "decision": "approve",
+  "assertion": {
+    "credentialId": "<base64url>",
+    "clientDataJSON": "<base64url>",
+    "authenticatorData": "<base64url>",
+    "signature": "<base64url>",
+    "userHandle": "<optional base64url>"
+  }
+}
+```
+
+### 1.3 O(1) Emergency Kill Switch
+
+`POST /mandates/:rootMandateId/revoke`
+
+Request body:
+
+```json
+{
+  "reason": "kill_switch_from_native_app",
+  "assertion": {
+    "credentialId": "<base64url>",
+    "clientDataJSON": "<base64url>",
+    "authenticatorData": "<base64url>",
+    "signature": "<base64url>"
+  }
+}
+```
+
+The native Passkey assertion challenge MUST equal `revokeChallenge` (`base64url(SHA-256("passgrant:revoke:v1:" || rootMandateId))`).
+
+---
+
+## 2. OS Native Passkey Integration Rules
+
+### 2.1 iOS / macOS (`PassgrantKit` — Swift)
+
+- Use `ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: webauthn.rpId)`.
+- Pass `challenge = Data(base64UrlDecoded: webauthn.challenge)` so the OS encodes the exact `actionDigest` (or `revokeChallenge`) into `clientDataJSON.challenge`.
+- Set `request.userVerificationPreference = .required` (server rejects `UV=0`).
+- Populate `request.allowedCredentials` from `webauthn.allowCredentials`.
+- Ensure the RP hosts `/.well-known/apple-app-site-association` with `webcredentials.apps` matching the app's Team ID and Bundle ID so `clientDataJSON.origin` is accepted in the server's `expectedOrigins` (format `https://<rpId>`).
+
+### 2.2 Android (`passgrant-kmp` — Kotlin Multiplatform)
+
+- Use `androidx.credentials.CredentialManager` with `GetPublicKeyCredentialOption(requestJson)`.
+- Construct `requestJson` directly from the `webauthn` object returned by `GET /approvals/:id` with `"userVerification": "required"`.
+- Ensure the RP hosts `/.well-known/assetlinks.json` declaring `delegate_permission/common.get_login_creds` for the app package and SHA-256 signing certificate fingerprint.
+- Add `android:apk-key-hash:<base64url-sha256-cert>` to `PassgrantServerOptions.expectedOrigins`.
+
+### 2.3 React Native (`@passgrant/react-native`)
+
+- Exposes a single async API:
+  - `fetchApproval(baseUrl, approvalId)`
+  - `decideApproval(baseUrl, approvalId, "approve" | "reject")`
+  - `revokeRootMandate(baseUrl, rootMandateId, revokeChallenge)`
+- Delegates Passkey UI strictly to native `ASAuthorizationController` / `CredentialManager` (never embeds WebViews for WebAuthn).
+
+---
+
+## 3. Push Notification Payload Contract (APNs / FCM)
+
+Servers invoke `onApprovalRequested(record)` to fan out to APNs, FCM, and Web Push simultaneously using a minimal zero-secret envelope:
+
+### APNs Payload
+
+```json
+{
+  "aps": {
+    "alert": {
+      "title": "Passgrant Approval Required",
+      "body": "[K7M2-P9QX] Deploy v2.6.0 to production"
+    },
+    "sound": "default",
+    "interruption-level": "time-sensitive",
+    "category": "PASSGRANT_STEP_UP"
+  },
+  "passgrant": {
+    "v": 1,
+    "approvalId": "apr_...",
+    "approvalUrl": "https://approve.example/approve/apr_...",
+    "verificationCode": "K7M2-P9QX",
+    "expiresAt": 1766200300
+  }
+}
+```
+
+### FCM Data Payload
+
+```json
+{
+  "message": {
+    "token": "<fcm_device_token>",
+    "android": { "priority": "HIGH" },
+    "data": {
+      "passgrant_v": "1",
+      "approvalId": "apr_...",
+      "approvalUrl": "https://approve.example/approve/apr_...",
+      "verificationCode": "K7M2-P9QX",
+      "title": "Deploy v2.6.0 to production",
+      "expiresAt": "1766200300"
+    }
+  }
+}
+```
+
+**Security invariant:** Push payloads MUST NOT contain `approvalProof` or mandate secrets. Tapping a notification MUST fetch the full WYSIWYS approval record via `GET /approvals/:id` over TLS and require local biometric/Passkey verification (`UV=1`) before deciding.

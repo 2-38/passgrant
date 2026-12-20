@@ -1,0 +1,20 @@
+{
+  "name": "@passgrant/prf-vault",
+  "version": "0.1.0",
+  "description": "Zero-knowledge WebAuthn PRF + HKDF-SHA256 + ECDH P-256 + AES-256-GCM key wrap/unwrap extension for Passgrant",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
