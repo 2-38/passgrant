@@ -1,219 +1,125 @@
+**English** · [日本語](./README.ja.md)
+
+<img src="./apps/site/public/icon.svg" align="right" width="64" height="64" alt="">
+<a id="why-passgrant"></a>
+
 # passgrant
 
-**Passkey-anchored AI agent delegation & asynchronous step-up approval protocol and zero-dependency SDK.**
+**Choose what an AI agent can do and for how long, then sign the grant with your passkey.**
 
-[日本語版 README](./README.ja.md) · [Protocol Specification (EN)](./SPEC.md) · [プロトコル仕様書 (JA)](./SPEC.ja.md) · [Native Approver SDK Contract (Phase 2)](./docs/native-approver-sdk.md)
+For example, let the agent check its own permissions without prompting you, but require your passkey in the browser for every production deployment.
 
----
+[Try it in your browser with a passkey](https://passgrant.2-38.com/#sandbox) · [Run locally without a passkey](#quick-start) · [Protocol spec](./SPEC.md)
 
-## Why passgrant?
+passgrant provides an open protocol and SDKs for delegating API access. The agent signs requests with its own key, so you don't have to share a long-lived API key.
 
-WebAuthn / FIDO2 Passkeys require real-time human presence (`UP=1`) and verification (`UV=1`). Autonomous AI agents and sub-agents, however, run in the background, overnight, or inside CI pipelines while the human operator is offline.
+<a id="1-minute-quickstart"></a>
+<a id="run-the-complete-10-step-reference-demo"></a>
 
-Handing an AI agent a long-lived API key or bearer token breaks least privilege and turns any prompt injection or token leak into full account compromise.
+## Quick start
 
-**passgrant** bridges Passkeys and autonomous AI agents using **zero custom cryptography** — composing only established open standards:
-
-- **WebAuthn / FIDO2** (`ES256` / `EdDSA`, `UV=1` required)
-- **Ed25519** (RFC 8032) & **ECDSA P-256**
-- **RFC 8785 JCS** (deterministic JSON canonicalization) & **RFC 7638 JWK Thumbprints**
-- **RFC 9449-style DPoP** (sender-constrained per-request proofs with `jti` replay protection)
-- **HTTP 428 Precondition Required** + **WYSIWYS `actionDigest`** + one-time `Approval-Proof`
-- **RFC 8291 / 8292 Web Push** (`aes128gcm` + VAPID)
-
----
-
-## Architecture
-
-```mermaid
-sequenceDiagram
-    participant H as Human (Passkey)
-    participant R as Root Agent
-    participant S as Sub-Agent
-    participant API as Resource Server (@passgrant/core)
-    participant PWA as Approver PWA (@passgrant/approver-web)
-
-    H->>R: 1. Sign Root Mandate (WebAuthn UV=1, fixed TTL)
-    R->>S: 2. Issue Sub-Mandate offline (Monotonic Attenuation)
-    S->>API: 3. Normal request + MandateChain + DPoP
-    API-->>S: 200 OK (within scopes & constraints)
-    S->>API: 4. Sensitive request (stepUpScope) + Idempotency-Key
-    API-->>S: HTTP 428 approval_required (verificationCode, actionDigest)
-    API->>PWA: Push / Webhook notification (onApprovalRequested)
-    H->>PWA: 5. Inspect WYSIWYS summary & sign actionDigest (UV=1)
-    PWA->>API: POST /approvals/:id/decide
-    S->>API: 6. Poll /status or SSE /events -> receives one-time Approval-Proof
-    S->>API: 7. Replay exact request + Approval-Proof + Idempotency-Key
-    API-->>S: 200 OK (atomically consumes Approval-Proof)
-    H->>API: Emergency 1-tap Kill Switch (POST /mandates/:rootId/revoke)
-    API-->>S: O(1) instant 401 mandate_revoked for Root & all Sub-Mandates
-```
-
----
-
-## Implementation Architecture (Hybrid Core)
-
-passgrant follows a Signal / 1Password-style hybrid implementation model:
-
-- **Normative Rust Core (`crates/passgrant-core`)**: `#![forbid(unsafe_code)]`, audited constant-time RustCrypto (`ed25519-dalek`, `p256`, `sha2`, `hkdf`, `aes-gcm`, `subtle`), and guaranteed memory zeroization (`zeroize` / `ZeroizeOnDrop`) for all private keys, shared secrets, and vault keys. Powers the **standalone native CLI (`crates/passgrant-cli`)**, **WASM bindings (`crates/passgrant-wasm`)**, and **Phase 2 UniFFI / FFI facade (`crates/passgrant-ffi`)**.
-- **Zero-Dependency TypeScript (`@passgrant/core`)**: Ultra-lightweight Web Crypto implementation with **0 external runtime dependencies**, maintained for Cloudflare Workers, browsers, Node.js, Deno, and Bun. Continuously cross-verified 100% against the Rust core in CI.
-- **Pure-Python Fallback (`python/passgrant`)**: Zero-dependency Python 3 standard-library client for environments where native binaries cannot be installed. *Security note:* pure Python arbitrary-precision integer arithmetic does not provide constant-time side-channel guarantees; for production hosts that can run native binaries, prefer the standalone Rust CLI (`passgrant`) or upcoming FFI bindings backed by `passgrant-core`.
-
----
-
-## 1-Minute Quickstart
-
-### Standalone Native CLI (Rust — No Node.js or Python Required)
+Run the [reference demo](./examples/reference-server/src/demo.ts) with Git, Node.js 22 and npm. It starts a local server, simulates the passkey and records a mock deployment in memory. You don't need a passkey or a deployment account.
 
 ```bash
-cargo build --release -p passgrant-cli
-./target/release/passgrant keygen --out agent.jwk --public-out agent.pub.jwk   # chmod 0600, prints JKT only
-./target/release/passgrant verify-vectors conformance/vectors.json
-./target/release/passgrant request https://api.example.com/api/v1/deployments \
-  --key agent.jwk --chain chain.json --method POST --body '{"release":"v2.6.0"}'
-```
-
-### Run the Complete 10-Step Reference Demo
-
-```bash
-npm install
+git clone --depth 1 https://github.com/kandotrun/passgrant.git
+cd passgrant
+npm ci
 npm run build
 npm run demo
 ```
 
-This runs the full lifecycle end-to-end against `examples/reference-server`:
-Passkey enrollment -> Root Mandate -> offline Sub-Mandate attenuation -> normal `200 OK` -> out-of-scope `403` -> Step-Up `428` -> Passkey approval -> SSE one-time resume `200 OK` -> proof replay `403` -> post-approval body tamper `403` -> O(1) Root Kill Switch `401`.
+Look for `ALL 10 DEMO CHECKPOINTS PASSED!` at the end. The errors along the way are intentional.
 
-### Protect an Endpoint (TypeScript — Node 20+, Cloudflare Workers, Deno, Bun)
+| Agent request | What the server does |
+| --- | --- |
+| `GET /api/v1/status` | Returns the agent's permissions immediately (`200`). |
+| `POST /api/v1/admin/purge` | Rejects an operation outside the grant (`403`). |
+| `POST /api/v1/deployments` | Requests approval for v2.5.0 in production (`428`), then accepts the approved retry once (`200`). |
+| Reuse the approval or change the body after approval | Rejects the request (`403`). |
+| Check status again after revocation | Rejects even the read request (`401`). |
 
-```ts
-import { MemoryStore, PassgrantServer, jsonResponse } from "@passgrant/core";
-import { handleApproverWebRequest } from "@passgrant/approver-web";
+<a id="architecture"></a>
+<a id="protect-an-endpoint-typescript--node-20-cloudflare-workers-deno-bun"></a>
+<a id="call-from-an-agent-typescript-or-zero-dependency-python-3"></a>
 
-const passgrant = new PassgrantServer({
-  rpId: "api.example.com",
-  expectedOrigins: ["https://api.example.com"],
-  baseUrl: "https://api.example.com",
-  store: new MemoryStore(), // Production SQLite/D1 schema in sql/0001_init.sql
-});
+## How approval works
 
-export const deployHandler = passgrant.protect(
-  {
-    scope: "deployments:prod",
-    buildSummary: () => ({
-      title: "Deploy release v2.6.0 to production",
-      resource: "prod-cluster",
-      risk: "high",
-    }),
-  },
-  async (_req, ctx) => jsonResponse({ deployed: true, approvalId: ctx.approvalId }),
-);
+The [reference server](./examples/reference-server/src/server.ts) uses `PassgrantServer.protect` to assign a scope to each route. The demo separates routine actions from those requiring approval in the sub-agent's grant.
+
+```json
+{
+  "scopes": ["repo:read"],
+  "stepUpScopes": ["deployments:prod"]
+}
 ```
 
-### Call from an Agent (TypeScript or Zero-Dependency Python 3)
+Keep `deployments:prod` out of `scopes`. By default a direct grant takes precedence. Set `alwaysStepUp: true` on a route to require approval even for agents with direct access.
 
-```ts
-import { PassgrantAgentClient } from "@passgrant/core";
+1. On HTTP `428`, [`PassgrantAgentClient.fetch`](./packages/core/src/client.ts) gives the agent an approval URL and verification code via `onApprovalRequired`.
+2. Open the URL in the [web approver](./packages/approver-web), match the code and check the release and environment. Approve with your passkey only if they match your intent.
+3. The client waits via SSE or polling, then retries the same request with the original `Idempotency-Key`, a fresh DPoP proof and a single-use `Approval-Proof`.
 
-const subKey = await PassgrantAgentClient.createKeyPair("Ed25519");
-const { childChain } = await rootClient.delegateSubMandate({
-  childPublicKey: subKey.publicJwk,
-  scopes: ["repo:read"],
-  stepUpScopes: ["deployments:prod"],
-  expiresAt: Math.floor(Date.now() / 1000) + 600,
-});
+<a id="implementation-architecture-hybrid-core"></a>
+<a id="modular-packages"></a>
+<a id="phase-2-roadmap-native-mobile-approver-sdks"></a>
 
-const subClient = new PassgrantAgentClient({ keyPair: subKey, chain: childChain });
-const resp = await subClient.fetch("https://api.example.com/api/v1/deployments", {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ release: "v2.6.0" }),
-  waitMode: "sse",
-  onApprovalRequired: (info) => console.log(info.verificationCode, info.approvalUrl),
-});
-```
+## Integration guides
 
-```python
-# Python 3.10+ standard library only (0 external pip dependencies, pure-Python RFC 8032 Ed25519)
-from passgrant import AgentKeyPair, PassgrantAgentClient
+- **Server and agent** · Start with the [TypeScript and Python examples](./skills/passgrant/SKILL.md). The [TypeScript core](./packages/core) uses Web Crypto with no external runtime dependencies. Replace the demo's `MemoryStore` with a shared persistent store using the [database and framework adapters](./packages/adapters/README.md) and [D1/SQLite schema](./sql/0001_init.sql).
+- **Approval UI** · See the [Swift, Kotlin Multiplatform and React Native SDKs](./sdks/README.md), their [HTTP contract](./docs/native-approver-sdk.md) and [Web Push support](./packages/core/src/web-push).
+- **Protocol** · Read the v0.1 draft in [English](./SPEC.md) or [Japanese](./SPEC.ja.md). The [Rust core](./crates/passgrant-core) is the reference implementation for [WASM](./crates/passgrant-wasm) and [FFI](./crates/passgrant-ffi). Compare implementations with the [conformance vectors](./conformance/vectors.json).
+- **Extensions** · [Protect MCP tools](./packages/mcp), [wrap keys with WebAuthn PRF](./packages/prf-vault) or [verify deployed files against a build manifest](./packages/provenance).
 
-client = PassgrantAgentClient(key_pair=AgentKeyPair.from_private_jwk(jwk), chain=chain)
-resp = client.request(
-    "https://api.example.com/api/v1/deployments",
-    method="POST",
-    body='{"release":"v2.6.0"}',
-    headers={"Content-Type": "application/json"},
-    on_approval_required=lambda info: print(info["verificationCode"], info["approvalUrl"]),
-)
-```
+<a id="standalone-native-cli-rust--no-nodejs-or-python-required"></a>
 
----
+### Standalone Rust CLI
 
-## Modular Packages
-
-| Package / Path | Runtime Deps | Purpose |
-| --- | --- | --- |
-| [`crates/passgrant-core`](./crates/passgrant-core) | RustCrypto (`#![forbid(unsafe_code)]`) | Normative Rust core: JCS, JKT, WebAuthn ES256 (DER/raw) & EdDSA, Mandate Chains, Monotonic Attenuation, O(1) Kill Switch, DPoP, Step-Up `428`, PRF Vault, Fail-Closed Provenance, `zeroize` |
-| [`crates/passgrant-cli`](./crates/passgrant-cli) | Standalone native binary | Zero-runtime CLI (`passgrant`): `keygen` (`0600`), `jkt`, `attenuate`, `dpop-sign`, `verify-chain`, `verify-action`, `verify-vectors`, `prf-wrap`/`prf-unwrap`, `request` (auto-428), `verify-manifest` |
-| [`crates/passgrant-wasm`](./crates/passgrant-wasm) | `wasm-bindgen` | Optional `wasm32-unknown-unknown` bindings wrapping `passgrant-core` |
-| [`crates/passgrant-ffi`](./crates/passgrant-ffi) | Safe Rust + UniFFI UDL | Flat value-type & JSON FFI contract facade for Phase 2 Swift (`PassgrantKit`), Kotlin Multiplatform (`passgrant-kmp`), React Native, and Python native bindings |
-| [`@passgrant/core`](./packages/core) | **0** | Lightweight Web Crypto implementation for Workers/Browser/Node: Mandate chains, Monotonic Attenuation, WebAuthn, DPoP, Step-Up `428`, `PassgrantServer`, `PassgrantAgentClient`, `@passgrant/core/web-push` |
-| [`python/passgrant`](./python/passgrant) | **0** (stdlib fallback) | Zero-dep pure-Python fallback client & CLI (`python3 -m passgrant`). Note: Python integer math is not constant-time; prefer Rust CLI / FFI in production native environments |
-| [`@passgrant/approver-web`](./packages/approver-web) | **0** | Drop-in Step-Up Approval PWA (`kan-ui`, strict CSP + Trusted Types, JA/EN, Light/Dark, 1-tap Kill Switch, Web Push SW) |
-| [`@passgrant/mcp`](./packages/mcp) | `@passgrant/core` | One-line MCP server/client Step-Up middleware + untrusted content isolation envelopes |
-| [`@passgrant/prf-vault`](./packages/prf-vault) | **0** | WebAuthn PRF + HKDF-SHA256 + ECDH P-256 + AES-256-GCM zero-knowledge key wrap/unwrap (100% interoperable with `passgrant-core`) |
-| [`@passgrant/provenance`](./packages/provenance) | **0** | Fail-closed GitHub Release build manifest generator & live HTTPS byte-exact deployment verifier |
-| [`conformance/vectors.json`](./conformance/vectors.json) | — | Deterministic cross-language test vectors verified 100% by Rust, TypeScript, and Python |
-| [`sql/0001_init.sql`](./sql/0001_init.sql) | — | Production Cloudflare D1 / SQLite schema |
-| [`skills/passgrant/SKILL.md`](./skills/passgrant/SKILL.md) | — | Concise AI agent skill for integrating and operating passgrant |
-
----
-
-## Security Model
-
-- **Sender-constrained (DPoP):** Stealing `X-Passgrant-Mandate` without the leaf agent's private key yields `401`. Every DPoP proof binds HTTP method, URL, SHA-256 body hash, timestamp, and single-use `jti`.
-- **Monotonic Attenuation:** Offline Sub-Mandates can only narrow `scopes`, `stepUpScopes`, `expiresAt`, `maxDepth`, and `constraints` (`maxAmount`, `currency`, `allowedHosts`, `allowedMethods`, `allowedPaths`, and fail-closed custom constraints).
-- **O(1) Root Kill Switch:** Revoking `rootMandateId` immediately blocks the root agent and all offline-issued descendant Sub-Mandates without needing to enumerate them.
-- **No Auto-Renewal:** Expired mandates fail closed; extending authority always requires a fresh human Passkey signature (`UV=1`).
-- **WYSIWYS Binding:** The WebAuthn `challenge` equals `actionDigest`, binding the exact HTTP method, path, body hash, displayed human summary, agent key, root mandate, and `Idempotency-Key`. Post-approval tampering, replay, or key substitution is rejected (`403`).
-- **Strict Web Approver CSP:** `default-src 'none'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; trusted-types passgrant-sw; require-trusted-types-for 'script'`.
-
----
-
-## Verification & Tests
+From the repository root, build the [CLI](./crates/passgrant-cli) with stable Rust. It runs without Node.js or Python.
 
 ```bash
-cargo test --workspace                                        # Rust normative core, CLI, and FFI test suite
-cargo clippy --workspace --all-targets -- -D warnings         # Strict Rust lint check
-cargo check -p passgrant-wasm --target wasm32-unknown-unknown # WASM target verification
-npm run check                                                 # Build + tsc --noEmit + Vitest + Python unittest
-npm run test:interop                                          # 3-way Rust <-> TypeScript <-> Python cross-verification (including PRF/ECDH)
-npm run test:e2e                                              # Playwright real-browser CDP WebAuthn E2E (375px & 1280px x JA/EN x Light/Dark)
-npm audit                                                     # 0 vulnerabilities
+cargo build --release -p passgrant-cli
+./target/release/passgrant verify-vectors conformance/vectors.json
 ```
 
----
+To create an agent key pair, choose unused paths outside the repository. Keep the private JWK secret (mode `0600` on Unix). The CLI prints the key thumbprint.
 
-## Phase 2 Roadmap: Native Mobile Approver SDKs
+```bash
+./target/release/passgrant keygen --out ../agent.jwk --public-out ../agent.pub.jwk
+```
 
-Phase 1 ships the full open protocol, zero-dependency TypeScript & Python SDKs, cross-language conformance vectors, Web Push, Approver PWA, and official extensions.
+Before using [`passgrant request`](./skills/passgrant/SKILL.md), obtain a signed mandate chain for that key and use your own API URL. Key generation alone grants no access.
 
-Phase 2 builds native mobile approver plugins against the **exact same HTTP/JSON contract** documented in [`docs/native-approver-sdk.md`](./docs/native-approver-sdk.md):
+## Security model
 
-- **`PassgrantKit`** (Swift — iOS/macOS `ASAuthorizationPlatformPublicKeyCredentialProvider` + APNs time-sensitive notifications)
-- **`passgrant-kmp`** (Kotlin Multiplatform — Android `CredentialManager` + FCM high-priority notifications)
-- **`@passgrant/react-native`** (Unified React Native / Expo wrapper over native platform passkeys)
+- Sign the initial grant (Root Mandate) with a passkey and user verification (`UV=1`). Sub-agents can receive narrower grants offline, subject to the parent's scopes, expiry, delegation depth and constraints. Expiry requires a new passkey signature. Revoking the root invalidates all descendants without enumerating them.
+- Every request needs a fresh DPoP signature from the last agent in the chain over the method, URL, body hash, timestamp and unique `jti`. Protect the private key as well as the mandate.
+- Build the approval summary from the actual request. The passkey signs `actionDigest` as the WebAuthn challenge, binding the summary to the request, agent key, root mandate and idempotency key. Preserve the web approver's [CSP and Trusted Types requirements](./SPEC.md#7-security-considerations).
+- The [Python 3.10+ fallback](./python/passgrant) uses only the standard library. Its integer arithmetic has no constant-time guarantee. Prefer the Rust CLI where native binaries are available.
 
----
+<a id="verification--tests"></a>
+
+## Development and verification
+
+After the quick start and CLI build, use Python 3.12, Clippy and the WASM target for the full suite. The Playwright test uses Chromium's virtual authenticator.
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo check -p passgrant-wasm --target wasm32-unknown-unknown
+npm run check
+npm run test:interop
+npx playwright install chromium
+npm run test:e2e
+npm audit
+```
 
 ## Feedback & Feature Requests
 
-Both humans and AI agents can submit bug reports or feature requests through the unified intake (please do not include personal data, secrets, or credentials):
+People and AI agents can send bug reports and feature requests through the [feedback guide and API](https://kan.2-38.com/en/feedback). Submissions are private. Leave out personal data, secrets and credentials. Keep vulnerability details out of public issues.
 
-- Guide & API spec: https://kan.2-38.com/en/feedback
-- Agent skill: https://kan.2-38.com/SKILL.md
-- Public MCP: `https://kan.2-38.com/mcp` (`get_feedback_challenge` → `submit_feedback` with `project: "kandotrun/passgrant"`)
+Agents can follow the [feedback skill](https://kan.2-38.com/SKILL.md) or use the public MCP endpoint `https://kan.2-38.com/mcp` (`get_feedback_challenge` → `submit_feedback` with `project: "kandotrun/passgrant"`).
 
 ## License
 
-MIT — see [LICENSE](./LICENSE).
+[MIT](./LICENSE)
