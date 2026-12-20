@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   IN_TOTO_STATEMENT_V1_TYPE,
   ProvenanceMismatchError,
@@ -126,6 +126,43 @@ describe("@passgrant/provenance cryptographic signatures & Sigstore DSSE attesta
       ).rejects.toMatchObject({ name: "ProvenanceMismatchError", code: "algorithm_mismatch" });
     });
   }
+
+  it("passes 64-byte ES256 inputs to Web Crypto as P1363 even when they start with 0x30", async () => {
+    const { privateKey, publicKeyJwk } = await generateProvenanceSigningKeyPair("ES256");
+    const signed = await signReleaseManifest({
+      manifest: await makeSampleManifest(),
+      algorithm: "ES256",
+      privateKey,
+      publicKeyJwk,
+    });
+    const pinnedKeys = [{ publicKeyJwk }];
+
+    // Two 29-byte INTEGERs give a DER sequence that is also exactly 64 bytes.
+    const padded = new Uint8Array(64).fill(1);
+    padded.fill(0, 0, 3);
+    padded.fill(0, 32, 35);
+    const der = p1363ToDer(padded);
+    expect(der.length).toBe(64);
+    const raw = new Uint8Array(64).fill(0x30);
+
+    // Observe the actual verifier. Neither synthetic input signs this manifest.
+    const verify = vi.spyOn(crypto.subtle, "verify");
+    try {
+      for (const input of [raw, der]) {
+        verify.mockClear();
+        signed.signature.signature = Buffer.from(input).toString("base64url");
+        await expect(verifySignedReleaseManifest({ signed, pinnedKeys })).rejects.toMatchObject({
+          code: "invalid_manifest_signature",
+        });
+        const candidates = verify.mock.calls.map((call) => Buffer.from(call[2] as ArrayBuffer));
+        expect(candidates.length).toBe(input === raw ? 1 : 2);
+        expect(candidates[0]!.equals(input)).toBe(true);
+        if (input === der) expect(candidates[1]!.equals(padded)).toBe(true);
+      }
+    } finally {
+      verify.mockRestore();
+    }
+  });
 
   it("verifies combined signed manifest + live HTTPS deployment and fails closed on 1-byte tamper", async () => {
     const signingKey = await generateProvenanceSigningKeyPair("Ed25519");
