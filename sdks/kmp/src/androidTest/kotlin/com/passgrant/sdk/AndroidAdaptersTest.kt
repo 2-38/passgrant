@@ -1,0 +1,136 @@
+package com.passgrant.sdk
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+
+class AndroidAdaptersTest {
+    @Test
+    fun buildsCredentialManagerRequestJsonAndParsesResponse() = runSuspendTest {
+        val challenge = "6zwa09V0IY9GjSVM8jJU_VhMXoYIaPNuTGAuxha1PQk"
+        val requestJson = CredentialManagerRequestBuilder.buildRequestJson(
+            PasskeyRequest(
+                rpId = "passgrant.example",
+                challenge = challenge,
+                userVerification = "required",
+                allowCredentials = listOf(AllowedCredential(id = "Y3JlZF9hbmRyb2lkXzAwMQ")),
+                timeoutMs = 300000
+            )
+        )
+        val parsedReq = CanonicalJson.parse(requestJson).asObject().fields
+        assertEquals(challenge, parsedReq.requireString("challenge"))
+        assertEquals("passgrant.example", parsedReq.requireString("rpId"))
+        assertEquals("required", parsedReq.requireString("userVerification"))
+        assertEquals(300000L, parsedReq.requireLong("timeout"))
+
+        // Rejects UV downgrade
+        assertFailsWith<PassgrantError.UserVerificationRequired> {
+            CredentialManagerRequestBuilder.buildRequestJson(
+                PasskeyRequest(
+                    rpId = "passgrant.example",
+                    challenge = challenge,
+                    userVerification = "discouraged"
+                )
+            )
+        }
+
+        // Round-trip through CredentialManagerPasskeyAuthenticator
+        val authenticator = CredentialManagerPasskeyAuthenticator { reqJson ->
+            val req = CanonicalJson.parse(reqJson).asObject().fields
+            val ch = req.requireString("challenge")
+            val clientData = Base64Url.encode(
+                """{"type":"webauthn.get","challenge":"$ch","origin":"android:apk-key-hash:demo"}""".encodeToByteArray()
+            )
+            """
+            {
+              "id": "Y3JlZF9hbmRyb2lkXzAwMQ",
+              "rawId": "Y3JlZF9hbmRyb2lkXzAwMQ",
+              "type": "public-key",
+              "response": {
+                "clientDataJSON": "$clientData",
+                "authenticatorData": "${Base64Url.encode(ByteArray(37) { 0x05 })}",
+                "signature": "${Base64Url.encode(ByteArray(64) { 0x33 })}",
+                "userHandle": "${Base64Url.encode("sub_opaque_alice_01".encodeToByteArray())}"
+              }
+            }
+            """.trimIndent()
+        }
+
+        val assertion = authenticator.assert(
+            PasskeyRequest(
+                rpId = "passgrant.example",
+                challenge = challenge,
+                userVerification = "required",
+                allowCredentials = listOf(AllowedCredential(id = "Y3JlZF9hbmRyb2lkXzAwMQ"))
+            )
+        )
+        assertEquals("Y3JlZF9hbmRyb2lkXzAwMQ", assertion.credentialId)
+        assertEquals(Base64Url.encode("sub_opaque_alice_01".encodeToByteArray()), assertion.userHandle)
+    }
+
+    @Test
+    fun parsesValidFcmPayloadAndRejectsUnsafeOnes() {
+        val valid = FcmPayloadParser.parse(
+            mapOf(
+                "passgrant_v" to "1",
+                "approvalId" to "apr_fcm_001",
+                "approvalUrl" to "https://approve.passgrant.example/approve/apr_fcm_001",
+                "rpId" to "passgrant.example",
+                "verificationCode" to "KHPP-59FT",
+                "actionDigest" to "6zwa09V0IY9GjSVM8jJU_VhMXoYIaPNuTGAuxha1PQk",
+                "title" to "Deploy release v2.4.0 to production",
+                "expiresAt" to "1766200300"
+            )
+        )
+        assertEquals(1, valid.version)
+        assertEquals("apr_fcm_001", valid.approvalId)
+        assertEquals("passgrant.example", valid.rpId)
+        assertEquals("KHPP-59FT", valid.verificationCode)
+        assertEquals("6zwa09V0IY9GjSVM8jJU_VhMXoYIaPNuTGAuxha1PQk", valid.actionDigest)
+        assertEquals(1766200300L, valid.expiresAt)
+
+        // Rejects secret key in push payload
+        assertFailsWith<PassgrantError.InvalidPushPayload> {
+            FcmPayloadParser.parse(
+                mapOf(
+                    "passgrant_v" to "1",
+                    "approvalId" to "apr_fcm_001",
+                    "approvalProof" to "apf_forbidden"
+                )
+            )
+        }
+
+        // Rejects non-HTTPS approvalUrl
+        assertFailsWith<PassgrantError.InvalidPushPayload> {
+            FcmPayloadParser.parse(
+                mapOf(
+                    "passgrant_v" to "1",
+                    "approvalId" to "apr_fcm_001",
+                    "approvalUrl" to "http://evil.example/approve/apr_fcm_001"
+                )
+            )
+        }
+
+        // Rejects verificationCode mismatch against actionDigest
+        assertFailsWith<PassgrantError.VerificationCodeMismatch> {
+            FcmPayloadParser.parse(
+                mapOf(
+                    "passgrant_v" to "1",
+                    "approvalId" to "apr_fcm_001",
+                    "verificationCode" to "2222-2222",
+                    "actionDigest" to "6zwa09V0IY9GjSVM8jJU_VhMXoYIaPNuTGAuxha1PQk"
+                )
+            )
+        }
+
+        // Rejects unsupported version
+        assertFailsWith<PassgrantError.InvalidPushPayload> {
+            FcmPayloadParser.parse(
+                mapOf(
+                    "passgrant_v" to "2",
+                    "approvalId" to "apr_fcm_001"
+                )
+            )
+        }
+    }
+}
