@@ -65,6 +65,10 @@ Keep `deployments:prod` out of `scopes`. By default a direct grant takes precede
 
 ## Integration guides
 
+Run the [SDK demo](./examples/sdk/README.md) to compare execution counts after approval, rejection and approval after the agent stops waiting. These features are unreleased. Use the source checkout for the following guides.
+
+- [Cancel a wait in TypeScript or Python asyncio](./docs/agent-cancellation.md)
+- [Protect a route with Node.js HTTP, Express 5 or Fastify 5](./packages/adapters/README.md#protect-a-deployment-with-nodejs-http-express-5-or-fastify-5)
 - **Server and agent** · Start with the [TypeScript and Python examples](./skills/passgrant/SKILL.md). The [TypeScript core](./packages/core) uses Web Crypto with no external runtime dependencies. Replace the demo's `MemoryStore` with a shared persistent store using the [database and framework adapters](./packages/adapters/README.md) and [D1/SQLite schema](./sql/0001_init.sql).
 - **Approval UI** · See the [Swift, Kotlin Multiplatform and React Native SDKs](./sdks/README.md), their [HTTP contract](./docs/native-approver-sdk.md) and [Web Push support](./packages/core/src/web-push).
 - **Protocol** · Read the v0.1 draft in [English](./SPEC.md) or [Japanese](./SPEC.ja.md). The [Rust core](./crates/passgrant-core) is the reference implementation for [WASM](./crates/passgrant-wasm) and [FFI](./crates/passgrant-ffi). Compare implementations with the [conformance vectors](./conformance/vectors.json).

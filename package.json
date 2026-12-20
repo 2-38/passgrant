@@ -20,6 +20,8 @@
     "test:interop": "node scripts/interop-test.mjs",
     "test:e2e": "playwright test",
     "demo": "node examples/reference-server/dist/demo.js",
+    "predemo:sdk": "tsc -b packages/core packages/adapters && npm --prefix sdks/react-native run build && tsc -p examples/sdk",
+    "demo:sdk": "node examples/sdk/demo.ts",
     "check": "npm run build && npm run typecheck && npm test && npm run test:python"
   },
   "devDependencies": {

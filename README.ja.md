@@ -65,6 +65,10 @@ npm run demo
 
 ## 実装ガイド
 
+[SDK デモ](./examples/sdk/README.ja.md)では、通知を開いた後に本人が承認・拒否した場合と、エージェントが待機を中断してから本人が承認した場合の実行回数を比べられます。これらの新機能は未配布です。リポジトリのソースから試してください。
+
+- [TypeScript と Python asyncio で待機を中断する](./docs/agent-cancellation.ja.md)
+- [Node.js HTTP、Express 5、Fastify 5 でルートを保護する](./packages/adapters/README.ja.md#nodejs-httpexpress-5fastify-5-でデプロイを承認する)
 - **サーバーとエージェント** · [TypeScript と Python の使用例](./skills/passgrant/SKILL.md)を参照してください。[TypeScript 版](./packages/core)は Web Crypto を使い、実行時に外部パッケージを必要としません。本番では[データベースとフレームワークのアダプター](./packages/adapters/README.ja.md)や [D1 / SQLite のスキーマ](./sql/0001_init.sql)を参考に、デモの `MemoryStore` をサーバー間で共有できる永続ストレージに置き換えてください。
 - **承認画面** · [Swift、Kotlin Multiplatform、React Native の SDK](./sdks/README.ja.md)、[共通の HTTP 仕様](./docs/native-approver-sdk.md)、[Web Push の実装](./packages/core/src/web-push)を参照してください。
 - **プロトコル** · v0.1 の仕様案は[日本語](./SPEC.ja.md)と[英語](./SPEC.md)で読めます。[WASM](./crates/passgrant-wasm) と [FFI](./crates/passgrant-ffi) は [Rust の参照実装](./crates/passgrant-core)を使います。言語間の互換性は[共通のテストベクタ](./conformance/vectors.json)で確認できます。
