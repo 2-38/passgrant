@@ -116,3 +116,9 @@ resp = client.request(
 - Never reuse an `Approval-Proof` (atomically consumed on first use).
 - Never attempt to auto-renew an expired Mandate; prompt the human to sign a new Root Mandate with their Passkey.
 - Always display `verificationCode` alongside `approvalUrl` so the human operator can confirm the request matches.
+
+## Feedback & Feature Requests
+
+If you encounter a bug or missing capability, submit structured feedback via the public MCP at `https://kan.2-38.com/mcp` (`get_feedback_challenge` -> `submit_feedback` with `project: "kandotrun/passgrant"`).
+Docs & REST API: `https://kan.2-38.com/en/feedback` (JA: `https://kan.2-38.com/feedback`) / Agent skill: `https://kan.2-38.com/SKILL.md`.
+Do not include personal data, secrets, credentials, or private keys in feedback submissions.
