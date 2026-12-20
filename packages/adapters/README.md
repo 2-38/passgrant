@@ -20,9 +20,26 @@ Each adapter is exposed via clean subpath exports and uses duck-typed interfaces
 
 ## Installation
 
+Use Git, Node.js 22 and npm. Start in the parent directory of your app.
+Replace `my-app` with the directory containing your app's `package.json`.
+If you've already cloned [passgrant](https://github.com/kandotrun/passgrant)
+alongside `my-app`, skip the `git clone` line.
+
 ```bash
-npm install @passgrant/core @passgrant/adapters
+git clone --depth 1 https://github.com/kandotrun/passgrant.git
+cd passgrant
+npm ci
+npx tsc -b packages/core packages/adapters
+core=$(npm pack --silent ./packages/core)
+adapters=$(npm pack --silent ./packages/adapters)
+
+cd ../my-app
+npm install "../passgrant/$core" "../passgrant/$adapters"
 ```
+
+Install both tarballs together because `@passgrant/adapters` requires
+`@passgrant/core` as a peer dependency. Keep the `.tgz` files in place for
+future installs. npm records their paths in your app's `package.json`.
 
 ## Quick Start (3-5 Lines)
 

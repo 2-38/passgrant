@@ -13,7 +13,25 @@ in the job's UI and call the same cancellation method there.
 
 ## TypeScript
 
-Install with `npm install @passgrant/core`. Use Node.js 20+ or a browser with Web Crypto.
+This example needs only `@passgrant/core`. Build it with Git, Node.js 22 and npm.
+Start in the parent directory of your app. Replace `my-app` with the
+directory containing your app's `package.json`. If you've
+already cloned [passgrant](https://github.com/kandotrun/passgrant) alongside
+`my-app`, skip the `git clone` line.
+
+```bash
+git clone --depth 1 https://github.com/kandotrun/passgrant.git
+cd passgrant
+npm ci
+npx tsc -b packages/core
+core=$(npm pack --silent ./packages/core)
+
+cd ../my-app
+npm install "../passgrant/$core"
+```
+
+Keep the `.tgz` file in place for future installs. Run the example on Node.js 20+
+or in a browser with Web Crypto.
 
 ```ts
 import { PassgrantAgentClient } from "@passgrant/core";

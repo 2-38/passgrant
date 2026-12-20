@@ -20,9 +20,24 @@
 
 ## インストール
 
+Git、Node.js 22、npm を使います。アプリの親ディレクトリから始めます。
+`my-app` はアプリの `package.json` があるディレクトリ名に置き換えてください。
+すでに `my-app` と同じ階層に [passgrant](https://github.com/kandotrun/passgrant) をクローンしていれば、`git clone` は省略してください。
+
 ```bash
-npm install @passgrant/core @passgrant/adapters
+git clone --depth 1 https://github.com/kandotrun/passgrant.git
+cd passgrant
+npm ci
+npx tsc -b packages/core packages/adapters
+core=$(npm pack --silent ./packages/core)
+adapters=$(npm pack --silent ./packages/adapters)
+
+cd ../my-app
+npm install "../passgrant/$core" "../passgrant/$adapters"
 ```
+
+`@passgrant/adapters` の `peerDependencies` に `@passgrant/core` が含まれるため、両方を一緒にインストールします。
+npm はアプリの `package.json` に `.tgz` ファイルのパスを記録します。再インストールに備えてファイルはその場所に残してください。
 
 ## 3〜5 行での導入例
 

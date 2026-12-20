@@ -14,7 +14,23 @@
 
 ## TypeScript
 
-`npm install @passgrant/core` で導入します。Node.js 20 以降か Web Crypto が使えるブラウザーで実行してください。
+この例で必要なのは `@passgrant/core` だけです。ビルドには Git、Node.js 22、npm を使います。
+アプリの親ディレクトリから始めます。`my-app` はアプリの `package.json` があるディレクトリ名に置き換えてください。
+すでに `my-app` と同じ階層に [passgrant](https://github.com/kandotrun/passgrant) をクローンしていれば、`git clone` は省略してください。
+
+```bash
+git clone --depth 1 https://github.com/kandotrun/passgrant.git
+cd passgrant
+npm ci
+npx tsc -b packages/core
+core=$(npm pack --silent ./packages/core)
+
+cd ../my-app
+npm install "../passgrant/$core"
+```
+
+再インストールに備えて `.tgz` ファイルはその場所に残してください。
+次の例は Node.js 20 以降か Web Crypto が使えるブラウザーで実行してください。
 
 ```ts
 import { PassgrantAgentClient } from "@passgrant/core";
