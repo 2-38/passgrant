@@ -1,10 +1,16 @@
 **English** · [日本語](./README.ja.md)
 
-# <img src="./apps/site/public/icon.svg" width="32" height="32" alt=""> passgrant
+<img src="./apps/site/public/icon.svg" align="right" width="64" height="64" alt="">
+<a id="why-passgrant"></a>
+
+# passgrant
 
 **Let an AI agent check its API permissions without prompting you. Review each production deployment in your browser and approve it with your passkey.**
 
 passgrant provides an open protocol and SDKs for delegating API access to AI agents. You choose which actions need approval and sign a time-limited grant with your passkey. The agent signs requests with its own key, so you don't have to share a long-lived API key.
+
+<a id="1-minute-quickstart"></a>
+<a id="run-the-complete-10-step-reference-demo"></a>
 
 ## Quick start
 
@@ -28,6 +34,10 @@ Look for `ALL 10 DEMO CHECKPOINTS PASSED!` at the end. The errors along the way 
 | Reuse the approval or change the body after approval | Rejects the request (`403`). |
 | Check status again after revocation | Rejects even the read request (`401`). |
 
+<a id="architecture"></a>
+<a id="protect-an-endpoint-typescript--node-20-cloudflare-workers-deno-bun"></a>
+<a id="call-from-an-agent-typescript-or-zero-dependency-python-3"></a>
+
 ## How approval works
 
 The [reference server](./examples/reference-server/src/server.ts) uses `PassgrantServer.protect` to assign a scope to each route. The demo separates routine actions from those requiring approval in the sub-agent's grant.
@@ -45,12 +55,18 @@ Keep `deployments:prod` out of `scopes`. By default a direct grant takes precede
 2. Open the URL in the [web approver](./packages/approver-web), match the code and check the release and environment. Approve with your passkey only if they match your intent.
 3. The client waits via SSE or polling, then retries the same request with the original `Idempotency-Key`, a fresh DPoP proof and a single-use `Approval-Proof`.
 
+<a id="implementation-architecture-hybrid-core"></a>
+<a id="modular-packages"></a>
+<a id="phase-2-roadmap-native-mobile-approver-sdks"></a>
+
 ## Integration guides
 
 - **Server and agent** · Start with the [TypeScript and Python examples](./skills/passgrant/SKILL.md). The [TypeScript core](./packages/core) uses Web Crypto with no external runtime dependencies. Replace the demo's `MemoryStore` with a shared persistent store using the [database and framework adapters](./packages/adapters/README.md) and [D1/SQLite schema](./sql/0001_init.sql).
 - **Approval UI** · See the [Swift, Kotlin Multiplatform and React Native SDKs](./sdks/README.md), their [HTTP contract](./docs/native-approver-sdk.md) and [Web Push support](./packages/core/src/web-push).
 - **Protocol** · Read the v0.1 draft in [English](./SPEC.md) or [Japanese](./SPEC.ja.md). The [Rust core](./crates/passgrant-core) is the reference implementation for [WASM](./crates/passgrant-wasm) and [FFI](./crates/passgrant-ffi). Compare implementations with the [conformance vectors](./conformance/vectors.json).
 - **Extensions** · [Protect MCP tools](./packages/mcp), [wrap keys with WebAuthn PRF](./packages/prf-vault) or [verify deployed files against a build manifest](./packages/provenance).
+
+<a id="standalone-native-cli-rust--no-nodejs-or-python-required"></a>
 
 ### Standalone Rust CLI
 
@@ -75,6 +91,8 @@ Before using [`passgrant request`](./skills/passgrant/SKILL.md), obtain a signed
 - Every request needs a fresh DPoP signature from the last agent in the chain over the method, URL, body hash, timestamp and unique `jti`. Protect the private key as well as the mandate.
 - Build the approval summary from the actual request. The passkey signs `actionDigest` as the WebAuthn challenge, binding the summary to the request, agent key, root mandate and idempotency key. Preserve the web approver's [CSP and Trusted Types requirements](./SPEC.md#7-security-considerations).
 - The [Python 3.10+ fallback](./python/passgrant) uses only the standard library. Its integer arithmetic has no constant-time guarantee. Prefer the Rust CLI where native binaries are available.
+
+<a id="verification--tests"></a>
 
 ## Development and verification
 

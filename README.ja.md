@@ -1,10 +1,16 @@
 [English](./README.md) · **日本語**
 
-# <img src="./apps/site/public/icon.svg" width="32" height="32" alt=""> passgrant
+<img src="./apps/site/public/icon.svg" align="right" width="64" height="64" alt="">
+<a id="解決する課題"></a>
+
+# passgrant
 
 **AI エージェントは自分にどの API 操作が許されているかを自動で確認できます。本番へのデプロイはその都度、利用者がブラウザで内容を確認し、パスキーで承認します。**
 
 passgrant は AI エージェントに API の操作を任せるためのオープンプロトコルと SDK です。最初に任せる操作と期限、毎回承認が必要な操作を決めてパスキーで署名します。エージェントは自分の鍵でリクエストに署名するので、長期間使える API キーを渡さずに済みます。
+
+<a id="1-分クイックスタート"></a>
+<a id="10-ステップのリファレンスデモを実行する"></a>
 
 ## ローカルで試す
 
@@ -28,6 +34,10 @@ npm run demo
 | 承認を再利用する、または承認後に本文を書き換える | 拒否します（`403`）。 |
 | 権限を取り消した後にもう一度状態を確認する | 読み取りも拒否します（`401`）。 |
 
+<a id="処理フローと構成"></a>
+<a id="サーバーエンドポイントを保護するnode-20--cloudflare-workers--deno--bun"></a>
+<a id="エージェントから呼び出すtypescript-または-python-3-標準ライブラリ単体"></a>
+
 ## ブラウザで承認する流れ
 
 [サーバーの実装例](./examples/reference-server/src/server.ts)では `PassgrantServer.protect` でルートごとに必要な権限を指定します。デモでサブエージェントに渡す権限は次のとおりです。
@@ -45,12 +55,18 @@ npm run demo
 2. 利用者は URL をブラウザで開き、[承認画面](./packages/approver-web)でコードを照合します。バージョンとデプロイ先を確認し、意図した内容ならパスキーで承認します。
 3. クライアントは SSE またはポーリングで承認を待ちます。承認後は同じ `Idempotency-Key` に新しい DPoP 証明と 1 回限りの `Approval-Proof` を添えて同じリクエストを再送します。
 
+<a id="実装アーキテクチャハイブリッド構成"></a>
+<a id="モジュラーパッケージ構成"></a>
+<a id="phase-2-計画-ネイティブ承認-sdk"></a>
+
 ## 実装ガイド
 
 - **サーバーとエージェント** · [TypeScript と Python の使用例](./skills/passgrant/SKILL.md)を参照してください。[TypeScript 版](./packages/core)は Web Crypto を使い、実行時に外部パッケージを必要としません。本番では[データベースとフレームワークのアダプター](./packages/adapters/README.ja.md)や [D1 / SQLite のスキーマ](./sql/0001_init.sql)を参考に、デモの `MemoryStore` をサーバー間で共有できる永続ストレージに置き換えてください。
 - **承認画面** · [Swift、Kotlin Multiplatform、React Native の SDK](./sdks/README.ja.md)、[共通の HTTP 仕様](./docs/native-approver-sdk.md)、[Web Push の実装](./packages/core/src/web-push)を参照してください。
 - **プロトコル** · v0.1 の仕様案は[日本語](./SPEC.ja.md)と[英語](./SPEC.md)で読めます。[WASM](./crates/passgrant-wasm) と [FFI](./crates/passgrant-ffi) は [Rust の参照実装](./crates/passgrant-core)を使います。言語間の互換性は[共通のテストベクタ](./conformance/vectors.json)で確認できます。
 - **拡張機能** · [MCP ツールの保護](./packages/mcp)、[WebAuthn PRF による鍵の暗号化](./packages/prf-vault)、[配信ファイルとビルドマニフェストの照合](./packages/provenance)
+
+<a id="単体ネイティブ-clirustnodejspython-不要"></a>
 
 ### Rust の単体 CLI
 
@@ -75,6 +91,8 @@ cargo build --release -p passgrant-cli
 - 委任チェーンの末尾のエージェントはリクエストごとに HTTP メソッド、URL、本文のハッシュ、時刻、一意の `jti` に DPoP で署名します。委任状と秘密鍵の両方を保護してください。
 - 承認画面の要約は実際のリクエストから作成してください。パスキーで WebAuthn のチャレンジ `actionDigest` に署名すると、要約とリクエスト、エージェントの鍵、Root Mandate、冪等性キーが結び付きます。承認画面では [CSP と Trusted Types の要件](./SPEC.ja.md#7-セキュリティ上の考慮事項)を守ってください。
 - [Python 3.10 以降のクライアント](./python/passgrant)は標準ライブラリだけで動きます。整数演算にかかる時間が一定とは限らないため、ネイティブバイナリを実行できる環境では Rust CLI を推奨します。
+
+<a id="検証とテスト"></a>
 
 ## 開発と検証
 
