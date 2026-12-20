@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "passgrant"
 version = "0.1.0"
 description = "Zero-dependency Python 3 standard library client for the Passgrant AI agent delegation & step-up approval protocol"
-readme = "../README.md"
+readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = []
@@ -17,3 +17,6 @@ passgrant = "passgrant.__main__:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["passgrant*"]
+
+[tool.setuptools.package-data]
+passgrant = ["py.typed"]

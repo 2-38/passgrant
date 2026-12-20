@@ -1,6 +1,7 @@
 """Passgrant Python 3 standard-library-only client SDK."""
 
 from .base64url import b64url_decode, b64url_encode
+from .async_client import AsyncPassgrantAgentClient
 from .client import AgentResponse, PassgrantAgentClient
 from .crypto import (
     DOMAIN_ACTION_V1,
@@ -30,6 +31,7 @@ from .mandate import (
 __all__ = [
     "AgentKeyPair",
     "AgentResponse",
+    "AsyncPassgrantAgentClient",
     "DOMAIN_ACTION_V1",
     "DOMAIN_DPOP_V1",
     "DOMAIN_MANDATE_V1",

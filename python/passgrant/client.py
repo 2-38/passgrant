@@ -27,7 +27,7 @@ class AgentResponse:
         return self.body.decode("utf-8")
 
 
-class PassgrantAgentClient:
+class _AgentBase:
     def __init__(
         self,
         key_pair: AgentKeyPair,
@@ -71,13 +71,13 @@ class PassgrantAgentClient:
             "childChain": [*self.chain, sub_mandate],
         }
 
-    def send_signed_request(
+    def _prepare(
         self,
         url: str,
         method: str = "GET",
         body: bytes | str | None = None,
         extra_headers: Optional[Dict[str, str]] = None,
-    ) -> AgentResponse:
+    ) -> urllib.request.Request:
         upper_method = method.upper()
         body_bytes = body.encode("utf-8") if isinstance(body, str) else body
         proof, _ = create_dpop_proof(self.key_pair, upper_method, url, body_bytes)
@@ -86,12 +86,14 @@ class PassgrantAgentClient:
         headers["X-Passgrant-Mandate"] = encode_mandate_chain_header(self.chain)
         headers["DPoP"] = proof
 
-        req = urllib.request.Request(
+        return urllib.request.Request(
             url,
             data=body_bytes if upper_method not in ("GET", "HEAD") else None,
             headers=headers,
             method=upper_method,
         )
+
+    def _send(self, req: urllib.request.Request) -> AgentResponse:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
                 return AgentResponse(
@@ -111,6 +113,17 @@ class PassgrantAgentClient:
                 headers=headers_out,
                 body=body_out,
             )
+
+
+class PassgrantAgentClient(_AgentBase):
+    def send_signed_request(
+        self,
+        url: str,
+        method: str = "GET",
+        body: bytes | str | None = None,
+        extra_headers: Optional[Dict[str, str]] = None,
+    ) -> AgentResponse:
+        return self._send(self._prepare(url, method, body, extra_headers))
 
     def request(
         self,
