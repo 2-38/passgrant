@@ -1,0 +1,108 @@
+name: Native SDKs CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "sdks/**"
+      - "conformance/vectors.json"
+      - ".github/workflows/sdks-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "sdks/**"
+      - "conformance/vectors.json"
+      - ".github/workflows/sdks-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  swift:
+    name: Swift PassgrantKit (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Print Swift version
+        run: swift --version
+
+      - name: Build and test PassgrantKit
+        working-directory: sdks/swift
+        env:
+          PASSGRANT_VECTORS_PATH: ${{ github.workspace }}/conformance/vectors.json
+        run: |
+          swift build
+          swift test
+
+  kmp:
+    name: Kotlin Multiplatform passgrant-kmp (JVM & Android adapters)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.2"
+
+      - name: Run KMP JVM & Android adapter tests
+        working-directory: sdks/kmp
+        env:
+          PASSGRANT_VECTORS_PATH: ${{ github.workspace }}/conformance/vectors.json
+        run: gradle --no-daemon jvmTest
+
+  react-native:
+    name: React Native @passgrant/react-native (TS, Vitest & Audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sdks/react-native/package-lock.json
+
+      - name: Verify zero external runtime dependencies
+        working-directory: sdks/react-native
+        run: |
+          node -e '
+          const fs = require("fs");
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          const deps = Object.keys(pkg.dependencies || {});
+          if (deps.length !== 0) {
+            throw new Error(`@passgrant/react-native must have 0 runtime deps, got: ${deps.join(",")}`);
+          }
+          console.log("Zero external runtime dependencies verified!");
+          '
+
+      - name: Install dependencies
+        working-directory: sdks/react-native
+        run: npm ci
+
+      - name: Audit npm dependencies (0 vulnerabilities required)
+        working-directory: sdks/react-native
+        run: npm audit
+
+      - name: Typecheck, build, and run Vitest conformance & unit tests
+        working-directory: sdks/react-native
+        env:
+          PASSGRANT_VECTORS_PATH: ${{ github.workspace }}/conformance/vectors.json
+        run: |
+          npm run typecheck
+          npm run build
+          npm test
