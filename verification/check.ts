@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { check, compile, type CheckResult } from "tla";
 
-async function explore(model: string, extra = "") {
+async function explore(model: string, extra = "", transform = (source: string) => source) {
   const fileName = model + ".tla.ts";
-  const source = readFileSync(fileName, "utf8") + extra;
+  const source = transform(readFileSync(fileName, "utf8")) + extra;
   const spec = await compile({ source, fileName });
   const result = await check(spec);
   assert.equal(result.failure, undefined);
@@ -67,3 +67,32 @@ await witness("stepup", "keyOnly", "mismatch === 2 && executionsA === 1 && appro
 await witness("stepup", "operationOnly", "mismatch === 3 && executionsA === 1 && approvedB < 0");
 await witness("stepup", "duplicateJti", "replayRejected && workerX !== 0");
 await witness("stepup", "rootInterrupt", "blockedByKill && rootKilled && !parentKilled");
+
+const clientInvariants = [
+  "timelyDispatch", "uncancelledDispatch", "approvedDispatch", "originalKey", "originalOrigin", "onlyOneRetry",
+];
+await complete("client", clientInvariants, [297, 131, 9]);
+await witness("client", "retryCompletes", 'phase === "done" && retries === 1 && !retry428');
+await witness("client", "retryReturns428", "retry428 && retries === 1");
+await witness("client", "sentBeforeAbortAndExpiry",
+  'phase === "sent" && retries === 1 && aborted && now === expiry && dispatchedAt < expiry');
+await witness("client", "rejected", 'phase === "done" && decision === "rejected" && retries === 0');
+await witness("client", "changedKey", 'phase === "done" && !keyMatches && sameOrigin && retries === 0');
+await witness("client", "crossOrigin", 'phase === "done" && keyMatches && !sameOrigin && retries === 0');
+await witness("client", "latePollResult",
+  'phase === "done" && decision === "approved" && !aborted && now === timeout && now < expiry && retries === 0');
+await witness("client", "abortDuringSigning",
+  'phase === "prepared" && aborted && now === 0 && retries === 0');
+await witness("client", "expiryDuringSigning",
+  'phase === "prepared" && !aborted && now === expiry && now < timeout && retries === 0');
+
+// Leave the poll-result check and the dispatch-time invariant intact.
+const withoutDispatchTimeCheck = await explore("client", "", source => {
+  const guard = "if (aborted || !inTime())";
+  assert.equal(source.split(guard).length, 2);
+  return source.replace(guard, "if (aborted)");
+});
+const late = counterexample(withoutDispatchTimeCheck.result, "timelyDispatch");
+assert.deepEqual(late.map(step => step.action),
+  [undefined, "handle428", "pollResult", "tick", "finishSigning", "dispatch"]);
+assert.equal(late.at(-1)?.state.dispatchedAt, 1);
