@@ -208,7 +208,7 @@ class TestPythonClient(unittest.TestCase):
 
             for status_url, echo, code in [
                 (poll_url, None, None),
-                (poll_url, "original", None),
+                (poll_url, " original\t", None),
                 (poll_url, "different", "idempotency_key_mismatch"),
                 ("https://other.invalid/status", None, "approval_status_origin"),
                 ("http://agent.invalid/status", None, "approval_status_origin"),

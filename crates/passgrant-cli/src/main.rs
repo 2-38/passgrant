@@ -429,6 +429,12 @@ fn signed_http_origin(raw: &str) -> Option<url::Origin> {
     matches!(url.scheme(), "http" | "https").then(|| url.origin())
 }
 
+enum IdempotencyEcho {
+    Missing,
+    Value(String),
+    Invalid,
+}
+
 fn send_signed_http(
     agent: &ureq::Agent,
     key_pair: &AgentKeyPair,
@@ -437,7 +443,7 @@ fn send_signed_http(
     url: &str,
     body: Option<&[u8]>,
     extra_headers: &[(String, String)],
-) -> Result<(u16, Vec<String>, String), String> {
+) -> Result<(u16, IdempotencyEcho, String), String> {
     let (dpop, _) = create_dpop_proof(CreateDpopParams {
         key_pair,
         method,
@@ -465,30 +471,33 @@ fn send_signed_http(
         _ => req.call(),
     };
 
-    match resp {
-        Ok(r) => {
-            let status = r.status();
-            let idem = r
-                .all("Idempotency-Key")
-                .into_iter()
-                .map(String::from)
-                .collect();
-            let text = r
-                .into_string()
-                .map_err(|e| format!("Failed reading response body: {e}"))?;
-            Ok((status, idem, text))
-        }
-        Err(ureq::Error::Status(code, r)) => {
-            let idem = r
-                .all("Idempotency-Key")
-                .into_iter()
-                .map(String::from)
-                .collect();
-            let text = r.into_string().unwrap_or_default();
-            Ok((code, idem, text))
-        }
-        Err(ureq::Error::Transport(t)) => Err(format!("HTTP transport error: {t}")),
-    }
+    let (response, http_error) = match resp {
+        Ok(response) => (response, false),
+        Err(ureq::Error::Status(_, response)) => (response, true),
+        Err(ureq::Error::Transport(t)) => return Err(format!("HTTP transport error: {t}")),
+    };
+    let status = response.status();
+    // ureq omits undecodable values from header(), so count the names separately.
+    let echo = match response
+        .headers_names()
+        .iter()
+        .filter(|name| *name == "idempotency-key")
+        .count()
+    {
+        0 => IdempotencyEcho::Missing,
+        1 => response
+            .header("Idempotency-Key")
+            .map_or(IdempotencyEcho::Invalid, |value| {
+                IdempotencyEcho::Value(value.to_owned())
+            }),
+        _ => IdempotencyEcho::Invalid,
+    };
+    let text = match response.into_string() {
+        Ok(text) => text,
+        Err(_) if http_error => String::new(),
+        Err(e) => return Err(format!("Failed reading response body: {e}")),
+    };
+    Ok((status, echo, text))
 }
 
 fn run(cli: Cli) -> Result<(), String> {
@@ -1058,8 +1067,10 @@ fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String
             if info.error != "approval_required" {
                 return Err(format!("Unexpected HTTP 428 error: {}", info.error));
             }
-            if !resp_idem.is_empty() && resp_idem != [idem] {
-                return Err("HTTP 428 changed the Idempotency-Key".to_string());
+            match resp_idem {
+                IdempotencyEcho::Missing => {}
+                IdempotencyEcho::Value(value) if value == idem => {}
+                _ => return Err("HTTP 428 changed the Idempotency-Key".to_string()),
             }
             const MAX_SAFE_TIMESTAMP: i64 = (1 << 53) - 1;
             if !(0..=MAX_SAFE_TIMESTAMP).contains(&info.expires_at) {
@@ -1590,6 +1601,7 @@ mod tests {
             ("matching", 3, None),
             ("absent", 3, None),
             ("mismatch", 1, Some("changed the Idempotency-Key")),
+            ("duplicate-echo", 1, Some("changed the Idempotency-Key")),
             ("no-wait", 1, Some("HTTP 428")),
             ("other-port", 1, Some("original HTTP(S) origin")),
             ("credentials", 1, Some("original HTTP(S) origin")),
@@ -1688,6 +1700,9 @@ mod tests {
                             let echo = match case {
                                 "matching" => "iDeMpOtEnCy-kEy: idk_fixed_1\r\n",
                                 "mismatch" | "no-wait" => "iDeMpOtEnCy-kEy: other_key\r\n",
+                                "duplicate-echo" => {
+                                    "iDeMpOtEnCy-kEy: idk_fixed_1\r\nIdempotency-Key: other_key\r\n"
+                                }
                                 _ => "",
                             };
                             let mut payload = json!({

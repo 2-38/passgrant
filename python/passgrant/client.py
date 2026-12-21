@@ -61,7 +61,9 @@ def _request_headers(headers: dict[str, str] | None, idempotency_key: str | None
 
 
 def _approval_poll_url(url: str, response: AgentResponse, idempotency_key: str, info: dict[str, Any]) -> str:
-    echoes = [value for name, value in response.headers.items() if name.lower() == "idempotency-key"]
+    echoes = [
+        value.strip(" \t") for name, value in response.headers.items() if name.lower() == "idempotency-key"
+    ]
     if echoes and echoes != [idempotency_key]:
         raise PassgrantError("idempotency_key_mismatch", "HTTP 428 changed the Idempotency-Key", 428)
     poll_url = info.get("pollUrl")
