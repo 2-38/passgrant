@@ -66,6 +66,10 @@ jobs:
           export PATH="$(pg_config --bindir):$PATH"
           bash packages/adapters/integration/storage/run.sh --postgres
 
+      - name: Audit local D1 test dependencies
+        working-directory: packages/adapters/integration/d1
+        run: npm audit --package-lock-only --ignore-scripts
+
       - name: Exercise packed adapters in local Workers and D1
         timeout-minutes: 3
         run: bash packages/adapters/integration/d1/run.sh
