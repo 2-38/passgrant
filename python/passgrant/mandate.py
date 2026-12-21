@@ -23,27 +23,32 @@ def _unique_sorted(items: List[str]) -> List[str]:
     return sorted(set(items))
 
 
+def _is_finite_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def assert_constraints_attenuated(parent: Dict[str, Any], child: Dict[str, Any]) -> None:
     if "maxAmount" in child and child["maxAmount"] is not None:
         val = child["maxAmount"]
-        if (
-            not isinstance(val, (int, float))
-            or isinstance(val, bool)
-            or not math.isfinite(val)
-            or val < 0
-        ):
+        if not _is_finite_number(val) or val < 0:
             raise PassgrantError(
                 "constraint_escalation",
                 "Sub-Mandate maxAmount must be finite and non-negative",
             )
 
     if "maxAmount" in parent and parent["maxAmount"] is not None:
+        parent_val = parent["maxAmount"]
         val = child.get("maxAmount")
         if (
-            not isinstance(val, (int, float))
-            or isinstance(val, bool)
-            or not math.isfinite(val)
-            or val > parent["maxAmount"]
+            not _is_finite_number(parent_val)
+            or parent_val < 0
+            or not _is_finite_number(val)
+            or val > parent_val
             or val < 0
         ):
             raise PassgrantError("constraint_escalation", "Sub-Mandate maxAmount exceeds parent limit")
