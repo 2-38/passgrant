@@ -318,7 +318,7 @@ enum Commands {
         /// Content-Type header when body is provided
         #[arg(long, default_value = "application/json")]
         content_type: String,
-        /// Explicit Idempotency-Key header (generated randomly if omitted)
+        /// Override the Idempotency-Key header (a key is generated if neither is set)
         #[arg(long)]
         idempotency_key: Option<String>,
         /// Do not wait on HTTP 428; print 428 response and exit
@@ -416,6 +416,19 @@ struct ApprovalStatusResponse {
     approval_proof: Option<String>,
 }
 
+fn signed_http_origin(raw: &str) -> Option<url::Origin> {
+    let (_, rest) = raw.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty()
+        || authority.contains('@')
+        || raw.contains(|c: char| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.origin())
+}
+
 fn send_signed_http(
     agent: &ureq::Agent,
     key_pair: &AgentKeyPair,
@@ -424,7 +437,7 @@ fn send_signed_http(
     url: &str,
     body: Option<&[u8]>,
     extra_headers: &[(String, String)],
-) -> Result<(u16, Option<String>, String), String> {
+) -> Result<(u16, Vec<String>, String), String> {
     let (dpop, _) = create_dpop_proof(CreateDpopParams {
         key_pair,
         method,
@@ -455,14 +468,22 @@ fn send_signed_http(
     match resp {
         Ok(r) => {
             let status = r.status();
-            let idem = r.header("Idempotency-Key").map(ToString::to_string);
+            let idem = r
+                .all("Idempotency-Key")
+                .into_iter()
+                .map(String::from)
+                .collect();
             let text = r
                 .into_string()
                 .map_err(|e| format!("Failed reading response body: {e}"))?;
             Ok((status, idem, text))
         }
         Err(ureq::Error::Status(code, r)) => {
-            let idem = r.header("Idempotency-Key").map(ToString::to_string);
+            let idem = r
+                .all("Idempotency-Key")
+                .into_iter()
+                .map(String::from)
+                .collect();
             let text = r.into_string().unwrap_or_default();
             Ok((code, idem, text))
         }
@@ -980,14 +1001,20 @@ fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String
                 encode_mandate_chain_header(&parsed_chain).map_err(|e| e.to_string())?;
             let body_bytes = read_body_opt(body, body_file)?;
             let method_upper = method.to_uppercase();
-            let idem = idempotency_key.unwrap_or_else(|| random_id("idk", 16));
-
             let mut req_headers: Vec<(String, String)> = Vec::new();
+            let mut header_idem = None;
             for h in &headers {
                 let (name, val) = h
                     .split_once(':')
                     .ok_or_else(|| format!("Invalid header '{h}'; expected 'Name: Value'"))?;
-                req_headers.push((name.trim().to_string(), val.trim().to_string()));
+                let name = name.trim();
+                if name.eq_ignore_ascii_case("Idempotency-Key") {
+                    header_idem = Some(val.trim().to_string());
+                } else if !name.eq_ignore_ascii_case("DPoP")
+                    && !name.eq_ignore_ascii_case("X-Passgrant-Mandate")
+                {
+                    req_headers.push((name.to_string(), val.trim().to_string()));
+                }
             }
             if body_bytes.is_some()
                 && !req_headers
@@ -996,9 +1023,14 @@ fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String
             {
                 req_headers.push(("Content-Type".to_string(), content_type));
             }
+            let idem = idempotency_key
+                .map(|key| key.trim_matches([' ', '\t']).to_string())
+                .or(header_idem)
+                .unwrap_or_else(|| random_id("idk", 16));
             req_headers.push(("Idempotency-Key".to_string(), idem.clone()));
 
             let agent = ureq::AgentBuilder::new()
+                .redirects(0)
                 .timeout(Duration::from_secs(30))
                 .build();
 
@@ -1026,19 +1058,43 @@ fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String
             if info.error != "approval_required" {
                 return Err(format!("Unexpected HTTP 428 error: {}", info.error));
             }
-            let effective_idem = resp_idem.unwrap_or(idem);
+            if !resp_idem.is_empty() && resp_idem != [idem] {
+                return Err("HTTP 428 changed the Idempotency-Key".to_string());
+            }
+            const MAX_SAFE_TIMESTAMP: i64 = (1 << 53) - 1;
+            if !(0..=MAX_SAFE_TIMESTAMP).contains(&info.expires_at) {
+                return Err("Invalid approval expiry".to_string());
+            }
+            let origin = signed_http_origin(&url);
+            if origin.is_none() || signed_http_origin(&info.poll_url) != origin {
+                return Err("Approval status URL must use the original HTTP(S) origin".to_string());
+            }
             eprintln!(
                 "[passgrant] Step-Up approval required: code={} url={}",
                 info.verification_code, info.approval_url
             );
 
-            let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+            let started = Instant::now();
+            let timeout = Duration::from_secs(timeout_secs);
+            let expiry = Duration::from_secs(info.expires_at as u64);
+            let remaining = || {
+                let timeout_left = timeout.saturating_sub(started.elapsed());
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default();
+                let expiry_left = expiry.saturating_sub(now);
+                if expiry_left.is_zero() {
+                    Err("Approval request expired".to_string())
+                } else if timeout_left.is_zero() {
+                    Err("Timed out waiting for human Step-Up approval".to_string())
+                } else {
+                    Ok(timeout_left.min(expiry_left))
+                }
+            };
             let poll_interval = Duration::from_millis(info.retry_after_ms.max(50));
             let approval_proof = loop {
-                if Instant::now() >= deadline {
-                    return Err("Timed out waiting for human Step-Up approval".to_string());
-                }
-                let (p_status, _, p_text) = send_signed_http(
+                remaining()?;
+                let poll = send_signed_http(
                     &agent,
                     &pair,
                     &chain_header,
@@ -1046,7 +1102,9 @@ fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String
                     &info.poll_url,
                     None,
                     &[],
-                )?;
+                );
+                remaining()?;
+                let (p_status, _, p_text) = poll?;
                 if !(200..300).contains(&p_status) {
                     return Err(format!("Approval poll failed (HTTP {p_status}): {p_text}"));
                 }
@@ -1054,25 +1112,25 @@ fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String
                     .map_err(|e| format!("Invalid poll status JSON: {e}"))?;
                 match st.status.as_str() {
                     "approved" => {
-                        if let Some(proof) = st.approval_proof {
-                            break proof;
-                        }
+                        break st
+                            .approval_proof
+                            .filter(|proof| !proof.trim().is_empty())
+                            .ok_or_else(|| "Invalid approval proof".to_string())?;
                     }
                     "rejected" => return Err("Human approver rejected the action".to_string()),
                     "expired" => return Err("Approval request expired".to_string()),
                     _ => {}
                 }
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                thread::sleep(poll_interval.min(remaining));
+                thread::sleep(poll_interval.min(remaining()?));
             };
 
             let mut retry_headers: Vec<(String, String)> = req_headers
                 .into_iter()
-                .filter(|(k, _)| !k.eq_ignore_ascii_case("Idempotency-Key"))
+                .filter(|(k, _)| !k.eq_ignore_ascii_case("Approval-Proof"))
                 .collect();
-            retry_headers.push(("Idempotency-Key".to_string(), effective_idem));
             retry_headers.push(("Approval-Proof".to_string(), approval_proof));
 
+            remaining()?;
             let (final_status, _, final_text) = send_signed_http(
                 &agent,
                 &pair,
@@ -1480,8 +1538,8 @@ mod tests {
     }
 
     #[test]
-    fn cli_request_handles_http_428_poll_and_approval_proof_replay() {
-        use std::io::{Read, Write};
+    fn cli_request_enforces_replay_policy() {
+        use std::io::{BufRead, BufReader, Read, Write};
         use std::net::TcpListener;
 
         let dir = std::env::temp_dir().join(format!("passgrant-cli-http-{}", random_id("t", 8)));
@@ -1527,97 +1585,200 @@ mod tests {
         let chain_path = dir.join("chain.json");
         fs::write(&chain_path, serde_json::to_string(&chain).unwrap()).unwrap();
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let base_url = format!("http://{addr}");
-        let server_base = base_url.clone();
-
-        let server_handle = thread::spawn(move || {
-            for step in 0..3 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap();
-                let req_str = String::from_utf8_lossy(&buf[..n]);
-                assert!(req_str.contains("DPoP:") || req_str.contains("dpop:"));
-                assert!(
-                    req_str.contains("X-Passgrant-Mandate:")
-                        || req_str.contains("x-passgrant-mandate:")
-                );
-
-                let (status_line, extra_hdr, body) = match step {
-                    0 => {
-                        let body = json!({
-                            "error": "approval_required",
-                            "approvalId": "apr_mock_1",
-                            "approvalUrl": format!("{server_base}/approve/apr_mock_1"),
-                            "verificationCode": "KHPP-59FT",
-                            "actionDigest": "mock_digest",
-                            "summary": { "title": "Deploy prod", "risk": "high" },
-                            "expiresAt": now + 300,
-                            "pollUrl": format!("{server_base}/approvals/apr_mock_1/status"),
-                            "retryAfterMs": 50
-                        })
-                        .to_string();
-                        (
-                            "HTTP/1.1 428 Precondition Required",
-                            "Idempotency-Key: idk_fixed_1\r\n",
-                            body,
-                        )
-                    }
-                    1 => (
-                        "HTTP/1.1 200 OK",
-                        "",
-                        json!({
-                            "status": "approved",
-                            "approvalProof": "apf_mock_proof_12345"
-                        })
-                        .to_string(),
-                    ),
-                    _ => {
-                        assert!(
-                            req_str.contains("Approval-Proof: apf_mock_proof_12345")
-                                || req_str.contains("approval-proof: apf_mock_proof_12345")
-                        );
-                        assert!(
-                            req_str.contains("Idempotency-Key: idk_fixed_1")
-                                || req_str.contains("idempotency-key: idk_fixed_1")
-                        );
-                        (
-                            "HTTP/1.1 200 OK",
-                            "",
-                            json!({ "deployed": true }).to_string(),
-                        )
-                    }
+        const REQUEST_BODY: &str = r#"{"release":"v2.5.0"}"#;
+        for (case, steps, expected) in [
+            ("matching", 3, None),
+            ("absent", 3, None),
+            ("mismatch", 1, Some("changed the Idempotency-Key")),
+            ("no-wait", 1, Some("HTTP 428")),
+            ("other-port", 1, Some("original HTTP(S) origin")),
+            ("credentials", 1, Some("original HTTP(S) origin")),
+            ("unsafe-scheme", 1, Some("original HTTP(S) origin")),
+            ("initial-redirect", 1, Some("HTTP 307")),
+            ("poll-redirect", 2, Some("Approval poll failed (HTTP 307)")),
+            ("missing-approvalId", 1, Some("missing field")),
+            ("missing-actionDigest", 1, Some("missing field")),
+            ("missing-summary", 1, Some("missing field")),
+            ("missing-expiresAt", 1, Some("missing field")),
+            ("nonnumeric-expiry", 1, Some("Unexpected HTTP 428 body")),
+            ("negative-expiry", 1, Some("Invalid approval expiry")),
+            ("empty-proof", 2, Some("Invalid approval proof")),
+            ("nonstr-proof", 2, Some("Invalid poll status JSON")),
+            ("expired", 1, Some("Approval request expired")),
+            ("late-expiry", 2, Some("Approval request expired")),
+            ("late-timeout", 2, Some("Timed out waiting")),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let base_url = format!("http://{addr}");
+            let redirect = format!("Location: {base_url}/redirect-target\r\n");
+            let poll_url = match case {
+                "other-port" => format!(
+                    "http://127.0.0.1:{}/status",
+                    if addr.port() == 1 { 2 } else { 1 }
+                ),
+                "credentials" => format!("http://user@{addr}/status"),
+                "unsafe-scheme" => "file:///status".to_string(),
+                _ => format!("{base_url}/status"),
+            };
+            let server = thread::spawn(move || {
+                let expiry = match case {
+                    "expired" => now_unix() - 1,
+                    "late-expiry" => now_unix() + 2,
+                    _ => now_unix() + 60,
                 };
-                let resp = format!(
-                    "{status_line}\r\nContent-Type: application/json\r\n{extra_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                stream.write_all(resp.as_bytes()).unwrap();
+                let mut first_proof = String::new();
+                for step in 0..steps {
+                    let accept_start = Instant::now();
+                    let mut stream = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(err)
+                                if err.kind() == std::io::ErrorKind::WouldBlock
+                                    && accept_start.elapsed() < Duration::from_secs(5) =>
+                            {
+                                thread::sleep(Duration::from_millis(5));
+                            }
+                            Err(err) => panic!("{case}: missing signed request {step}: {err}"),
+                        }
+                    };
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    let mut reader = BufReader::new(&mut stream);
+                    let mut start_line = String::new();
+                    reader.read_line(&mut start_line).unwrap();
+                    let mut headers = std::collections::HashMap::new();
+                    loop {
+                        let mut line = String::new();
+                        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        let (name, value) = line.split_once(':').unwrap();
+                        assert!(headers
+                            .insert(name.to_ascii_lowercase(), value.trim().to_string())
+                            .is_none());
+                    }
+                    assert!(headers.contains_key("x-passgrant-mandate"));
+                    let dpop = &headers["dpop"];
+                    if step == 1 {
+                        assert!(start_line.starts_with("GET /status HTTP/"));
+                    } else {
+                        assert!(start_line.starts_with("POST /deploy HTTP/"));
+                        assert_eq!(headers["idempotency-key"], "idk_fixed_1");
+                        assert_eq!(headers["x-job"], "deploy");
+                        let mut bytes = vec![0; headers["content-length"].parse().unwrap()];
+                        reader.read_exact(&mut bytes).unwrap();
+                        assert_eq!(bytes, REQUEST_BODY.as_bytes());
+                        if step == 0 {
+                            first_proof.clone_from(dpop);
+                        } else {
+                            assert_ne!(*dpop, first_proof);
+                            assert_eq!(headers["approval-proof"], "fixture");
+                        }
+                    }
+
+                    let (status, extra, body) = match (case, step) {
+                        ("initial-redirect", 0) | ("poll-redirect", 1) => {
+                            ("307 Temporary Redirect", redirect.as_str(), String::new())
+                        }
+                        (_, 0) => {
+                            let echo = match case {
+                                "matching" => "iDeMpOtEnCy-kEy: idk_fixed_1\r\n",
+                                "mismatch" | "no-wait" => "iDeMpOtEnCy-kEy: other_key\r\n",
+                                _ => "",
+                            };
+                            let mut payload = json!({
+                                "error": "approval_required",
+                                "approvalId": "fixture",
+                                "actionDigest": "fixture",
+                                "summary": { "title": "Deploy" },
+                                "approvalUrl": "https://human.invalid/approve",
+                                "verificationCode": "KHPP-59FT",
+                                "expiresAt": expiry,
+                                "pollUrl": poll_url,
+                                "retryAfterMs": 50
+                            });
+                            if let Some(field) = case.strip_prefix("missing-") {
+                                payload.as_object_mut().unwrap().remove(field);
+                            }
+                            if case == "nonnumeric-expiry" {
+                                payload["expiresAt"] = json!("invalid");
+                            } else if case == "negative-expiry" {
+                                payload["expiresAt"] = json!(-1);
+                            }
+                            ("428 Precondition Required", echo, payload.to_string())
+                        }
+                        (_, 1) => {
+                            if case == "late-expiry" {
+                                while now_unix() < expiry {
+                                    thread::sleep(Duration::from_millis(10));
+                                }
+                            }
+                            if case == "late-timeout" {
+                                thread::sleep(Duration::from_millis(1150));
+                            }
+                            let proof = match case {
+                                "empty-proof" => json!(" "),
+                                "nonstr-proof" => json!(17),
+                                _ => json!("fixture"),
+                            };
+                            (
+                                "200 OK",
+                                "",
+                                json!({"status":"approved","approvalProof":proof}).to_string(),
+                            )
+                        }
+                        _ => ("200 OK", "", r#"{"deployed":true}"#.to_string()),
+                    };
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ).unwrap();
+                }
+                listener
+            });
+
+            let url = format!("{base_url}/deploy");
+            let mut args = vec![
+                "passgrant",
+                "request",
+                &url,
+                "--key",
+                key_path.to_str().unwrap(),
+                "--chain",
+                chain_path.to_str().unwrap(),
+                "--method",
+                "POST",
+                "--body",
+                REQUEST_BODY,
+                "--header",
+                "iDeMpOtEnCy-KeY: idk_fixed_1",
+                "--header",
+                "X-Job: deploy",
+                "--timeout-secs",
+                if case == "late-timeout" { "1" } else { "10" },
+            ];
+            if case == "no-wait" {
+                args.push("--no-wait");
             }
-        });
-
-        let target_url = format!("{base_url}/api/v1/deployments");
-        run(Cli::parse_from([
-            "passgrant",
-            "request",
-            &target_url,
-            "--key",
-            key_path.to_str().unwrap(),
-            "--chain",
-            chain_path.to_str().unwrap(),
-            "--method",
-            "POST",
-            "--body",
-            r#"{"release":"v2.5.0"}"#,
-            "--idempotency-key",
-            "idk_fixed_1",
-            "--timeout-secs",
-            "10",
-        ]))
-        .unwrap();
-
-        server_handle.join().unwrap();
+            let result = run(Cli::parse_from(args));
+            let listener = server.join().unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock,
+                "{case}"
+            );
+            if let Some(message) = expected {
+                let error = result.unwrap_err();
+                assert!(error.contains(message), "{case}: {error}");
+            } else {
+                assert!(result.is_ok(), "{case}: {result:?}");
+            }
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

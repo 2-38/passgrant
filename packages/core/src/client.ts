@@ -93,8 +93,13 @@ export class PassgrantAgentClient {
       const method = (options.method ?? "GET").toUpperCase();
       const body = typeof options.body === "string" ? utf8ToBytes(options.body)
         : options.body && new Uint8Array(options.body);
-      const headers = { ...options.headers, "Idempotency-Key": options.idempotencyKey ?? randomId("idk", 16) };
-      const first = await scope.run(() => this.sendSignedRequest(url, method, body, headers, scope.signal));
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(options.headers ?? {})) headers.set(name, value);
+      headers.set("Idempotency-Key", options.idempotencyKey ?? headers.get("Idempotency-Key") ?? randomId("idk", 16));
+      const idempotencyKey = headers.get("Idempotency-Key")!;
+      const first = await scope.run(() => this.sendSignedRequest(
+        url, method, body, Object.fromEntries(headers), scope.signal,
+      ));
       if (first.status !== 428 || options.autoWaitForApproval === false) return first;
 
       scope.startApproval(options.approvalTimeoutMs ?? 300_000);
@@ -102,20 +107,34 @@ export class PassgrantAgentClient {
       if (info.error !== "approval_required") {
         throw new PassgrantError("unexpected_428", "Unexpected HTTP 428 response body", 428);
       }
+      const echoedKey = first.headers.get("Idempotency-Key");
+      if (echoedKey !== null && echoedKey !== idempotencyKey) {
+        throw new PassgrantError("idempotency_key_mismatch", "HTTP 428 changed the Idempotency-Key", 428);
+      }
       const { pollUrl, retryAfterMs, eventsUrl, expiresAt } = info;
-      scope.setExpiry(expiresAt);
+      const useSse = options.waitMode === "sse" && Boolean(eventsUrl);
+      const statusUrl = useSse ? eventsUrl! : pollUrl;
+      const origin = signedHttpOrigin(url);
+      if (!origin || signedHttpOrigin(statusUrl) !== origin) {
+        throw new PassgrantError("approval_status_origin", "Approval status URL must use the original HTTP(S) origin", 428);
+      }
+      if ("expiresAt" in info) {
+        if (!Number.isFinite(expiresAt) || expiresAt < 0 || expiresAt > Number.MAX_SAFE_INTEGER) {
+          throw new PassgrantError("invalid_approval_expiry", "Invalid approval expiry", 428);
+        }
+        scope.setExpiry(expiresAt);
+      }
       const notify = options.onApprovalRequired;
       if (notify) await scope.run(() => notify(info));
 
-      const proof = options.waitMode === "sse" && eventsUrl
-        ? await this.waitViaSse(eventsUrl, scope)
-        : await this.waitViaPolling(pollUrl, retryAfterMs, scope);
+      const proof = useSse
+        ? await this.waitViaSse(statusUrl, scope)
+        : await this.waitViaPolling(statusUrl, retryAfterMs, scope);
       scope.finishApproval();
-      return await scope.run(() => this.sendSignedRequest(url, method, body, {
-        ...headers,
-        "Idempotency-Key": first.headers.get("Idempotency-Key") ?? headers["Idempotency-Key"],
-        "Approval-Proof": proof,
-      }, scope.signal));
+      headers.set("Approval-Proof", proof);
+      return await scope.run(() => this.sendSignedRequest(
+        url, method, body, Object.fromEntries(headers), scope.signal,
+      ));
     } finally {
       scope.dispose();
     }
@@ -133,7 +152,7 @@ export class PassgrantAgentClient {
     const headers = new Headers(extraHeaders);
     headers.set("X-Passgrant-Mandate", encodeMandateChainHeader(this.chain));
     headers.set("DPoP", proof);
-    const init: RequestInit = { method, headers, signal };
+    const init: RequestInit = { method, headers, signal, redirect: "manual" };
     if (bodyBytes && method !== "GET" && method !== "HEAD") {
       init.body = new Uint8Array(bodyBytes);
     }
@@ -194,14 +213,30 @@ export class PassgrantAgentClient {
   }
 }
 
-function decision(data: { status: string; approvalProof?: string }): string | undefined {
+function signedHttpOrigin(raw: string): string | undefined {
+  if (typeof raw !== "string" || /[\s\\\x00-\x1f\x7f]/.test(raw) || !/^https?:\/\/[^/?#@]+(?:[/?#]|$)/i.test(raw)) {
+    return;
+  }
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return;
+  }
+}
+
+function decision(data: { status: string; approvalProof?: unknown }): string | undefined {
   if (data.status === "rejected") {
     throw new PassgrantError("approval_rejected", "Human approver rejected the action", 403);
   }
   if (data.status === "expired") {
     throw new PassgrantError("approval_expired", "Approval request expired", 410);
   }
-  if (data.status === "approved") return data.approvalProof;
+  if (data.status === "approved") {
+    if (typeof data.approvalProof !== "string" || !data.approvalProof.trim()) {
+      throw new PassgrantError("invalid_approval_proof", "Invalid approval proof", 502);
+    }
+    return data.approvalProof;
+  }
 }
 
 /** Only one deadline timer and one active operation per fetch. */
@@ -227,7 +262,7 @@ class RequestScope {
   }
 
   setExpiry(seconds: number) {
-    if (Number.isFinite(seconds)) this.expiry = seconds * 1000;
+    this.expiry = seconds * 1000;
     this.schedule();
   }
 

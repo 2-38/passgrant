@@ -87,8 +87,39 @@ finishes or hits its socket timeout (`timeout_seconds`, default 30 seconds).
 
 ## Handling HTTP 428
 
-Both clients allow five minutes by default for notification and approval.
-`PassgrantError.code` distinguishes `approval_timeout`, `approval_rejected`
-and `approval_expired`. Approval triggers at most one replay with the same
-body, the effective idempotency key and a fresh DPoP proof. To handle 428
-yourself, set `autoWaitForApproval: false` or `auto_wait_for_approval=False`.
+The TypeScript and Python clients and Rust `passgrant request` allow five
+minutes by default for approval. Automatic replay stops when the wait times
+out or the server's `expiresAt` passes, including when a poll returns an
+approval after that deadline. A blocking HTTP call can still take until its
+transport timeout to return. In the SDKs, `PassgrantError.code` distinguishes
+`approval_timeout`, `approval_rejected`, and `approval_expired`.
+The clients reject invalid expiry values and require a non-empty proof string
+before replay. The Rust CLI requires the full HTTP 428 payload defined by the
+protocol.
+
+The client uses the original `Idempotency-Key` for at most one replay, with
+the same method, body, and application headers, a fresh DPoP proof, and the
+new `Approval-Proof`. The explicit key option takes precedence over the
+case-insensitive request header, and the client generates a key if neither
+is set. If the 428 response echoes a different key, the client stops before
+polling. If the echo is absent, it keeps the original key.
+
+## Status URLs and redirects
+
+Automatic polling and SSE require an absolute HTTP(S) status URL on the
+original API origin. The client compares the scheme, normalized hostname,
+and effective port and rejects URLs with embedded credentials. The
+human-facing `approvalUrl` can use a separate origin.
+
+- If the API redirects signed requests, configure the client with the final
+  API URL and return direct status URLs. Browser Fetch may expose a blocked
+  redirect as an opaque response.
+- If several APIs share a separate status origin, serve or proxy the status
+  endpoint on each API origin, or handle the 428 in your application after
+  explicitly validating the status destination. Set `autoWaitForApproval: false`,
+  `auto_wait_for_approval=False`, or `passgrant request --no-wait`.
+- A custom transport must prevent redirects at every layer, preserve the
+  signed URL, method, body, and headers, and propagate cancellation where
+  supported. A TypeScript Fetch implementation must honor `redirect: "manual"`
+  and the supplied `signal`. Python uses a dedicated urllib opener for signed
+  requests.

@@ -4,30 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import time
 from typing import Any, Awaitable, Callable, TypeVar
 
-from .client import AgentResponse, _AgentBase
-from .crypto import random_id
+from .client import (
+    AgentResponse,
+    _AgentBase,
+    _ApprovalDeadline,
+    _approval_expiry,
+    _approval_poll_url,
+    _approval_proof,
+    _request_headers,
+)
 from .mandate import PassgrantError
 
 _T = TypeVar("_T")
 
 
-class _Deadline:
-    def __init__(self, timeout: float, expires_at: float | None):
-        self.end = time.monotonic() + timeout
-        self.expiry = expires_at
-
-    def remaining(self) -> float:
-        remaining = self.end - time.monotonic()
-        expiry = self.expiry - time.time() if self.expiry is not None else float("inf")
-        if expiry <= 0 and expiry <= remaining:
-            raise PassgrantError("approval_expired", "Approval request expired", 410)
-        if remaining <= 0:
-            raise PassgrantError("approval_timeout", "Timed out waiting for human approval", 408)
-        return min(remaining, expiry)
-
+class _Deadline(_ApprovalDeadline):
     async def run(self, start: Callable[[], Awaitable[_T]]) -> _T:
         # Bound only one operation. No background task owns the next poll or replay.
         timeout = self.remaining()
@@ -71,8 +64,7 @@ class AsyncPassgrantAgentClient(_AgentBase):
         approval_timeout_seconds: float = 300.0,
         on_approval_required: Callable[[dict[str, Any]], None | Awaitable[None]] | None = None,
     ) -> AgentResponse:
-        req_headers = dict(headers or {})
-        req_headers["Idempotency-Key"] = idempotency_key or random_id("idk", 16)
+        req_headers = _request_headers(headers, idempotency_key)
         first = await self.send_signed_request(url, method, body, req_headers)
         if first.status != 428 or not auto_wait_for_approval:
             return first
@@ -80,8 +72,8 @@ class AsyncPassgrantAgentClient(_AgentBase):
         info = first.json()
         if info.get("error") != "approval_required":
             raise PassgrantError("unexpected_428", "Unexpected HTTP 428 response", 428)
-        deadline = _Deadline(approval_timeout_seconds, info.get("expiresAt"))
-        poll_url = info["pollUrl"]
+        poll_url = _approval_poll_url(url, first, req_headers["idempotency-key"], info)
+        deadline = _Deadline(approval_timeout_seconds, _approval_expiry(info))
         interval = max(0.05, info.get("retryAfterMs", 2000) / 1000.0)
 
         if on_approval_required is not None:
@@ -99,21 +91,12 @@ class AsyncPassgrantAgentClient(_AgentBase):
                 raise PassgrantError(
                     "approval_poll_failed", f"Approval poll failed ({poll.status})", poll.status
                 )
-            data = poll.json()
-            status = data.get("status")
-            if status == "approved" and data.get("approvalProof"):
+            approval_proof = _approval_proof(poll.json())
+            if approval_proof is not None:
                 break
-            if status == "rejected":
-                raise PassgrantError("approval_rejected", "Human approver rejected the action", 403)
-            if status == "expired":
-                raise PassgrantError("approval_expired", "Approval request expired", 410)
             await asyncio.sleep(min(interval, deadline.remaining()))
 
         await asyncio.sleep(0)  # Deliver cancellation queued with the approval.
         deadline.remaining()
-        retry_headers = {
-            **req_headers,
-            "Idempotency-Key": first.headers.get("idempotency-key", req_headers["Idempotency-Key"]),
-            "Approval-Proof": data["approvalProof"],
-        }
+        retry_headers = {**req_headers, "approval-proof": approval_proof}
         return await self.send_signed_request(url, method, body, retry_headers)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -10,12 +11,15 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT_DIR / "python"))
 
 from passgrant import (
     AgentKeyPair,
+    AgentResponse,
+    AsyncPassgrantAgentClient,
     PassgrantAgentClient,
     PassgrantError,
     decode_mandate_chain_header,
@@ -189,6 +193,188 @@ class TestPythonClient(unittest.TestCase):
         data = json.loads(proc.stdout)
         self.assertIn("jkt", data)
         self.assertEqual(data["publicJwk"]["crv"], "Ed25519")
+
+    def test_sync_and_async_replay_policy(self) -> None:
+        url = "https://agent.invalid/deploy"
+        poll_url = "HTTPS://AGENT.INVALID:443/status"
+        key = AgentKeyPair.generate()
+
+        for cls in (PassgrantAgentClient, AsyncPassgrantAgentClient):
+            client = cls(key, [])
+
+            def request(**options):
+                result = client.request(url, **options)
+                return asyncio.run(result) if asyncio.iscoroutine(result) else result
+
+            for status_url, echo, code in [
+                (poll_url, None, None),
+                (poll_url, "original", None),
+                (poll_url, "different", "idempotency_key_mismatch"),
+                ("https://other.invalid/status", None, "approval_status_origin"),
+                ("http://agent.invalid/status", None, "approval_status_origin"),
+                ("https://agent.invalid:444/status", None, "approval_status_origin"),
+                ("https://user@agent.invalid/status", None, "approval_status_origin"),
+                ("https://@agent.invalid/status", None, "approval_status_origin"),
+                ("file:///status", None, "approval_status_origin"),
+                ("/status", None, "approval_status_origin"),
+            ]:
+                with self.subTest(client=cls.__name__, status_url=status_url, echo=echo):
+                    sent = []
+                    headers = {"iDeMpOtEnCy-KeY": "original", "X-Job": "deploy"}
+
+                    def send(req):
+                        sent.append(req)
+                        if len(sent) == 1:
+                            payload = {
+                                "error": "approval_required", "pollUrl": status_url,
+                                "approvalUrl": "https://human.invalid/approve",
+                            }
+                            echoed = {} if echo is None else {"IdEmPoTeNcY-kEy": echo}
+                            return AgentResponse(428, echoed, json.dumps(payload).encode())
+                        if len(sent) == 2:
+                            return AgentResponse(200, {}, b'{"status":"approved","approvalProof":"fixture"}')
+                        return AgentResponse(200, {}, b"")
+
+                    notices = []
+
+                    def notify(info):
+                        notices.append(info["approvalUrl"])
+                        info["pollUrl"] = "https://mutated.invalid/status"
+                        headers.update({"iDeMpOtEnCy-KeY": "changed", "X-Job": "changed"})
+
+                    client._send = send
+                    options = dict(method="POST", body=b"job", headers=headers, on_approval_required=notify)
+                    if code:
+                        with self.assertRaises(PassgrantError) as caught:
+                            request(**options)
+                        self.assertEqual(caught.exception.code, code)
+                        self.assertEqual(len(sent), 1)
+                        self.assertEqual(notices, [])
+                        sent.clear()
+                        self.assertEqual(request(auto_wait_for_approval=False, **options).status, 428)
+                        self.assertEqual(len(sent), 1)
+                    else:
+                        self.assertEqual(request(**options).status, 200)
+                        self.assertEqual(notices, ["https://human.invalid/approve"])
+                        self.assertEqual([req.full_url for req in sent], [url, poll_url, url])
+                        first, _, replay = sent
+                        self.assertEqual((replay.method, replay.data), (first.method, first.data))
+                        self.assertEqual(replay.headers["Idempotency-key"], "original")
+                        self.assertEqual(replay.headers["X-job"], "deploy")
+                        self.assertEqual(replay.headers["Approval-proof"], "fixture")
+                        self.assertNotEqual(replay.headers["Dpop"], first.headers["Dpop"])
+
+    def test_sync_drops_approval_received_after_deadline(self) -> None:
+        url = "https://agent.invalid/deploy"
+        client = PassgrantAgentClient(AgentKeyPair.generate(), [])
+        for expiry, code in [(None, "approval_timeout"), (105, "approval_expired"), (99, "approval_expired")]:
+            with self.subTest(expiry=expiry):
+                clock = 100
+                sent = []
+
+                def send(req):
+                    nonlocal clock
+                    sent.append(req.full_url)
+                    if len(sent) == 1:
+                        payload = {"error": "approval_required", "pollUrl": url + "/status"}
+                        if expiry is not None:
+                            payload["expiresAt"] = expiry
+                        return AgentResponse(428, {}, json.dumps(payload).encode())
+                    clock += 6 if expiry else 11
+                    return AgentResponse(200, {}, b'{"status":"approved","approvalProof":"late"}')
+
+                client._send = send
+                with patch("passgrant.client.time.monotonic", side_effect=lambda: clock), \
+                        patch("passgrant.client.time.time", side_effect=lambda: clock):
+                    with self.assertRaises(PassgrantError) as caught:
+                        client.request(url, approval_timeout_seconds=10)
+                self.assertEqual(caught.exception.code, code)
+                self.assertEqual(sent, [url] if expiry == 99 else [url, url + "/status"])
+
+    def test_sync_and_async_reject_invalid_expiries_and_proofs(self) -> None:
+        url = "https://agent.invalid/deploy"
+        key = AgentKeyPair.generate()
+        for cls in (PassgrantAgentClient, AsyncPassgrantAgentClient):
+            client = cls(key, [])
+            required = {"error": "approval_required", "pollUrl": url + "/status"}
+            for expires_at in (None, "123", True, -1, float("nan"), 2**53):
+                with self.subTest(client=cls.__name__, expires_at=expires_at):
+                    expected = AgentResponse(428, {}, json.dumps({**required, "expiresAt": expires_at}).encode())
+                    with patch.object(client, "_send", return_value=expected) as send:
+                        with self.assertRaises(PassgrantError) as caught:
+                            result = client.request(url)
+                            if asyncio.iscoroutine(result):
+                                asyncio.run(result)
+                        self.assertEqual(caught.exception.code, "invalid_approval_expiry")
+                        self.assertEqual(send.call_count, 1)
+            for proof in (None, "", " ", 17, {}):
+                with self.subTest(client=cls.__name__, proof=proof):
+                    first = AgentResponse(428, {}, json.dumps(required).encode())
+                    poll = AgentResponse(200, {}, json.dumps({"status": "approved", "approvalProof": proof}).encode())
+                    with patch.object(client, "_send", side_effect=[first, poll]) as send:
+                        with self.assertRaises(PassgrantError) as caught:
+                            result = client.request(url)
+                            if asyncio.iscoroutine(result):
+                                asyncio.run(result)
+                        self.assertEqual(caught.exception.code, "invalid_approval_proof")
+                        self.assertEqual(send.call_count, 2)
+
+    def test_sync_and_async_replay_over_loopback_and_stop_at_redirects(self) -> None:
+        paths = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                paths.append(self.path)
+                if self.path == "/deploy" and self.headers.get("Approval-Proof") == "fixture":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"deployed")
+                elif self.path == "/status":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"status":"approved","approvalProof":"fixture"}')
+                elif self.path in ("/deploy", "/wait"):
+                    self.send_response(428)
+                    self.end_headers()
+                    self.wfile.write(json.dumps({
+                        "error": "approval_required",
+                        "pollUrl": base + ("/status" if self.path == "/deploy" else "/poll"),
+                    }).encode())
+                elif self.path == "/target":
+                    self.send_response(200)
+                    self.end_headers()
+                else:
+                    self.send_response(307)
+                    self.send_header("Location", base + "/target")
+                    self.end_headers()
+
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            base = f"http://127.0.0.1:{server.server_port}"
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                key = AgentKeyPair.generate()
+                for cls in (PassgrantAgentClient, AsyncPassgrantAgentClient):
+                    with self.subTest(client=cls.__name__):
+                        client = cls(key, [])
+
+                        def request(path):
+                            result = client.request(base + path)
+                            return asyncio.run(result) if asyncio.iscoroutine(result) else result
+
+                        paths.clear()
+                        self.assertEqual(request("/deploy").text(), "deployed")
+                        self.assertEqual(request("/redirect").status, 307)
+                        with self.assertRaises(PassgrantError) as caught:
+                            request("/wait")
+                        self.assertEqual(caught.exception.code, "approval_poll_failed")
+                        self.assertEqual(paths, ["/deploy", "/status", "/deploy", "/redirect", "/wait", "/poll"])
+            finally:
+                server.shutdown()
+                thread.join()
 
 
 if __name__ == "__main__":
