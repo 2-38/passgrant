@@ -13,6 +13,8 @@ sys.path.insert(0, str(ROOT_DIR / "python"))
 
 from passgrant import (
     AgentKeyPair,
+    PassgrantError,
+    assert_constraints_attenuated,
     b64url_decode,
     b64url_encode,
     canonicalize_json,
@@ -176,6 +178,44 @@ class TestConformanceVectors(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIsNotNone(ts_decoded)
         self.assertEqual(ts_decoded["htm"], "DELETE")
+
+    def test_constraints_attenuation_rejects_nan_inf_and_negative_values(self) -> None:
+        # Reject NaN / Inf / oversized-int / negative maxAmount both with and without parent maxAmount
+        for parent in ({}, {"maxAmount": 100}):
+            for bad in (float("nan"), float("inf"), float("-inf"), 10**309, -1, True):
+                with self.assertRaises(PassgrantError) as ctx:
+                    assert_constraints_attenuated(parent, {"maxAmount": bad})
+                self.assertEqual(ctx.exception.code, "constraint_escalation")
+
+        # Reject malformed non-finite parent maxAmount fail-closed as well
+        for bad_parent in (float("nan"), 10**309, -1):
+            with self.assertRaises(PassgrantError) as ctx:
+                assert_constraints_attenuated({"maxAmount": bad_parent}, {"maxAmount": 10})
+            self.assertEqual(ctx.exception.code, "constraint_escalation")
+
+        # Reject negative / float (including integer-valued float like 3.0) / bool maxRequests
+        # even when parent omits maxRequests, matching normative Rust Option<u64>
+        for parent in ({}, {"maxRequests": 10}):
+            for bad in (-1, 1.5, 3.0, True):
+                with self.assertRaises(PassgrantError) as ctx:
+                    assert_constraints_attenuated(parent, {"maxRequests": bad})
+                self.assertEqual(ctx.exception.code, "constraint_escalation")
+
+        # Reject malformed parent maxRequests fail-closed
+        for bad_parent in (-1, 3.0, True):
+            with self.assertRaises(PassgrantError) as ctx:
+                assert_constraints_attenuated({"maxRequests": bad_parent}, {"maxRequests": 1})
+            self.assertEqual(ctx.exception.code, "constraint_escalation")
+
+        # Explicit None (JSON null) is treated as unset when parent omits the limit,
+        # and rejected when parent defines a limit
+        assert_constraints_attenuated({}, {"maxAmount": None, "maxRequests": None})
+        with self.assertRaises(PassgrantError) as ctx:
+            assert_constraints_attenuated({"maxAmount": 100}, {"maxAmount": None})
+        self.assertEqual(ctx.exception.code, "constraint_escalation")
+        with self.assertRaises(PassgrantError) as ctx:
+            assert_constraints_attenuated({"maxRequests": 10}, {"maxRequests": None})
+        self.assertEqual(ctx.exception.code, "constraint_escalation")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ import {
   MemoryStore,
   type SubMandateEnvelope,
   type SubMandatePayload,
+  assertConstraintsAttenuated,
   base64UrlEncode,
   buildRootMandateEnvelope,
   computeMandateDigest,
@@ -283,5 +284,66 @@ describe("Mandate chains, Monotonic Attenuation attacks, and O(1) Root Kill Swit
         now: rootEnvelope.payload.expiresAt + 1,
       }),
     ).rejects.toMatchObject({ code: "mandate_expired" });
+
+    // Invalid child maxAmount / maxRequests rejected even when parent omits those constraints
+    for (const badConstraints of [
+      { maxAmount: -1 },
+      { maxAmount: Number.NaN },
+      { maxAmount: Number.POSITIVE_INFINITY },
+      { maxRequests: -1 },
+      { maxRequests: 1.5 },
+      { maxRequests: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      expect(() => assertConstraintsAttenuated({}, badConstraints)).toThrowError(
+        expect.objectContaining({ code: "constraint_escalation", status: 403 }),
+      );
+    }
+
+    // Malformed parent maxAmount / maxRequests rejected fail-closed
+    for (const badParent of [
+      { maxAmount: Number.NaN },
+      { maxAmount: Number.POSITIVE_INFINITY },
+      { maxAmount: -1 },
+      { maxRequests: -1 },
+      { maxRequests: 1.5 },
+    ]) {
+      expect(() => assertConstraintsAttenuated(badParent, { maxAmount: 10, maxRequests: 1 })).toThrowError(
+        expect.objectContaining({ code: "constraint_escalation", status: 403 }),
+      );
+    }
+
+    // JSON null from Python/Rust interop is treated as unset when parent omits limit,
+    // and rejected when parent defines a limit
+    expect(() =>
+      assertConstraintsAttenuated(
+        {},
+        {
+          maxAmount: null as unknown as number,
+          maxRequests: null as unknown as number,
+        },
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertConstraintsAttenuated({ maxAmount: 100 }, { maxAmount: null as unknown as number }),
+    ).toThrowError(expect.objectContaining({ code: "constraint_escalation", status: 403 }));
+    expect(() =>
+      assertConstraintsAttenuated({ maxRequests: 10 }, { maxRequests: null as unknown as number }),
+    ).toThrowError(expect.objectContaining({ code: "constraint_escalation", status: 403 }));
+
+    // Malformed base64url signature on Sub-Mandate returns structured 403 PassgrantError
+    const badSigSub: SubMandateEnvelope = {
+      ...s1,
+      proof: { ...s1.proof, signature: "not!valid=base64url" },
+    };
+    await expect(
+      verifyMandateChain({
+        chain: [rootEnvelope, badSigSub],
+        expectedRpId: rpId,
+        expectedOrigins: [origin],
+        credentialStore: store,
+        revocationStore: store,
+        now,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_sub_mandate_signature", status: 403 });
   });
 });

@@ -223,20 +223,49 @@ export function assertConstraintsAttenuated(
   parent: MandateConstraints,
   child: MandateConstraints,
 ): void {
-  if (parent.maxAmount !== undefined) {
-    if (typeof child.maxAmount !== "number" || !Number.isFinite(child.maxAmount) || child.maxAmount > parent.maxAmount || child.maxAmount < 0) {
+  if (child.maxAmount !== undefined && child.maxAmount !== null) {
+    if (typeof child.maxAmount !== "number" || !Number.isFinite(child.maxAmount) || child.maxAmount < 0) {
+      throw new PassgrantError(
+        "constraint_escalation",
+        "Sub-Mandate maxAmount must be finite and non-negative",
+        403,
+      );
+    }
+  }
+  if (parent.maxAmount !== undefined && parent.maxAmount !== null) {
+    if (
+      typeof parent.maxAmount !== "number" ||
+      !Number.isFinite(parent.maxAmount) ||
+      parent.maxAmount < 0 ||
+      typeof child.maxAmount !== "number" ||
+      !Number.isFinite(child.maxAmount) ||
+      child.maxAmount > parent.maxAmount ||
+      child.maxAmount < 0
+    ) {
       throw new PassgrantError("constraint_escalation", "Sub-Mandate maxAmount exceeds parent limit", 403);
     }
   }
-  if (parent.currency !== undefined) {
+  if (parent.currency !== undefined && parent.currency !== null) {
     if (child.currency !== parent.currency) {
       throw new PassgrantError("constraint_escalation", "Sub-Mandate currency cannot differ from parent", 403);
     }
   }
-  if (parent.maxRequests !== undefined) {
+  if (child.maxRequests !== undefined && child.maxRequests !== null) {
+    if (typeof child.maxRequests !== "number" || !Number.isSafeInteger(child.maxRequests) || child.maxRequests < 0) {
+      throw new PassgrantError(
+        "constraint_escalation",
+        "Sub-Mandate maxRequests must be a non-negative integer",
+        403,
+      );
+    }
+  }
+  if (parent.maxRequests !== undefined && parent.maxRequests !== null) {
     if (
+      typeof parent.maxRequests !== "number" ||
+      !Number.isSafeInteger(parent.maxRequests) ||
+      parent.maxRequests < 0 ||
       typeof child.maxRequests !== "number" ||
-      !Number.isInteger(child.maxRequests) ||
+      !Number.isSafeInteger(child.maxRequests) ||
       child.maxRequests > parent.maxRequests ||
       child.maxRequests < 0
     ) {
@@ -409,7 +438,16 @@ export async function verifyMandateChain(params: {
 
     // Signature by parent's public key
     const signingBytes = mandateSigningInput(child.payload);
-    const sigBytes = base64UrlDecode(child.proof.signature);
+    let sigBytes: Uint8Array;
+    try {
+      sigBytes = base64UrlDecode(child.proof.signature);
+    } catch {
+      throw new PassgrantError(
+        "invalid_sub_mandate_signature",
+        `Invalid Sub-Mandate signature encoding at depth ${i}`,
+        403,
+      );
+    }
     const ok = await verifyWithPublicJwk(parent.agentPublicKey, sigBytes, signingBytes);
     if (!ok) {
       throw new PassgrantError("invalid_sub_mandate_signature", `Sub-Mandate signature invalid at depth ${i}`, 403);

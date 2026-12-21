@@ -115,7 +115,13 @@ export async function verifyDpopProof(params: {
     throw new PassgrantError("dpop_method_mismatch", "DPoP htm does not match HTTP method", 401);
   }
   const normalizedExpectedUrl = normalizeHtu(params.expectedUrl);
-  if (normalizeHtu(payload.htu) !== normalizedExpectedUrl) {
+  let normalizedActualUrl: string;
+  try {
+    normalizedActualUrl = normalizeHtu(payload.htu);
+  } catch {
+    throw new PassgrantError("dpop_htu_mismatch", "Invalid DPoP htu URL", 401);
+  }
+  if (normalizedActualUrl !== normalizedExpectedUrl) {
     throw new PassgrantError("dpop_htu_mismatch", "DPoP htu does not match request URL", 401);
   }
   if (payload.bodyHash !== params.expectedBodyHash) {
@@ -128,7 +134,12 @@ export async function verifyDpopProof(params: {
     throw new PassgrantError("dpop_expired", "DPoP proof has expired", 401);
   }
 
-  const sigBytes = base64UrlDecode(parts[1]);
+  let sigBytes: Uint8Array;
+  try {
+    sigBytes = base64UrlDecode(parts[1]);
+  } catch {
+    throw new PassgrantError("dpop_invalid_signature", "Invalid DPoP signature encoding", 401);
+  }
   const signingBytes = dpopSigningInput(payload);
   const valid = await verifyWithPublicJwk(params.publicJwk, sigBytes, signingBytes);
   if (!valid) {

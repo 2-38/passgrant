@@ -112,6 +112,43 @@ describe("DPoP sender-constraint & Step-Up WYSIWYS security", () => {
         jtiStore: store,
       }),
     ).rejects.toMatchObject({ code: "dpop_invalid_signature" });
+
+    // Malformed htu URL must yield structured 401 PassgrantError (not uncaught TypeError)
+    const badHtuPayload = Buffer.from(
+      JSON.stringify({
+        htm: "POST",
+        htu: "not-a-valid-url",
+        iat: Math.floor(Date.now() / 1000),
+        jti: "jti_malformed_htu_01",
+        bodyHash,
+      }),
+      "utf8",
+    ).toString("base64url");
+    await expect(
+      verifyDpopProof({
+        proof: `${badHtuPayload}.AAAA`,
+        expectedMethod: "POST",
+        expectedUrl: "https://api.example/v1/pay",
+        expectedBodyHash: bodyHash,
+        publicJwk: keyA.publicJwk,
+        agentJkt: keyA.jkt,
+        jtiStore: store,
+      }),
+    ).rejects.toMatchObject({ code: "dpop_htu_mismatch", status: 401 });
+
+    // Malformed base64url signature segment must yield structured 401 PassgrantError
+    const validHeaderPart = p2.split(".")[0]!;
+    await expect(
+      verifyDpopProof({
+        proof: `${validHeaderPart}.not!valid=base64url`,
+        expectedMethod: "POST",
+        expectedUrl: "https://api.example/v1/pay",
+        expectedBodyHash: bodyHash,
+        publicJwk: keyA.publicJwk,
+        agentJkt: keyA.jkt,
+        jtiStore: store,
+      }),
+    ).rejects.toMatchObject({ code: "dpop_invalid_signature", status: 401 });
   });
 
   it("enforces Step-Up WYSIWYS, single-use Approval-Proof, Idempotency-Key binding, key binding, expiry, and rejection", async () => {

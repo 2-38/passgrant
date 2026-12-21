@@ -267,6 +267,12 @@ pub fn assert_constraints_attenuated(
         }
     }
     if let Some(p_max) = parent.max_amount {
+        if !p_max.is_finite() || p_max < 0.0 {
+            return Err(PassgrantError::forbidden(
+                "constraint_escalation",
+                "Sub-Mandate maxAmount exceeds parent limit",
+            ));
+        }
         match child.max_amount {
             Some(c_max) if c_max.is_finite() && c_max >= 0.0 && c_max <= p_max => {}
             _ => {
@@ -583,7 +589,15 @@ pub fn verify_sub_mandate_hops<R: RevocationStore>(
 
         let child_payload_enum = MandatePayload::Sub(child.payload.clone());
         let signing_bytes = mandate_signing_input(&child_payload_enum)?;
-        let sig_bytes = base64url_decode(&child.proof.signature)?;
+        let sig_bytes = base64url_decode(&child.proof.signature).map_err(|_| {
+            PassgrantError::forbidden(
+                "invalid_sub_mandate_signature",
+                format!(
+                    "Invalid Sub-Mandate signature encoding at depth {}",
+                    idx + 1
+                ),
+            )
+        })?;
         if !verify_with_public_jwk(&parent_pub, &sig_bytes, &signing_bytes)? {
             return Err(PassgrantError::forbidden(
                 "invalid_sub_mandate_signature",
