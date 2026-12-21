@@ -36,8 +36,11 @@ The synthetic broken.tla.ts must violate ticketUsedOnce after exactly
 grant → redeem → redeem with two uses.
 Client traces cover a completed retry, a retry that returns 428, a dispatch
 followed by expiry and abort, and stopped flows for a mismatched key, a
-cross-origin status URL, rejection, a late poll result, and abort or expiry
-during signing. An in-memory mutation removes only the dispatch-time check.
+cross-origin status URL, rejection, and a late poll result. Separate searches
+limit when an abort or poll result can arrive so the traces reach the
+dispatch check. They verify that dispatch ends the flow with zero retries
+after abort during signing, abort after signing, absolute expiry, or approval
+timeout. An in-memory mutation removes only the dispatch-time check.
 It must violate `timelyDispatch` after approval starts signing, the clock
 reaches the deadline, signing finishes, and the retry dispatches.
 
