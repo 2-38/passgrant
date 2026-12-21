@@ -130,11 +130,12 @@ export class PassgrantAgentClient {
       const proof = useSse
         ? await this.waitViaSse(statusUrl, scope)
         : await this.waitViaPolling(statusUrl, retryAfterMs, scope);
-      scope.finishApproval();
       headers.set("Approval-Proof", proof);
-      return await scope.run(() => this.sendSignedRequest(
-        url, method, body, Object.fromEntries(headers), scope.signal,
-      ));
+      return await scope.run(async () => {
+        const init = await this.prepareSignedRequest(url, method, body, headers, scope.signal);
+        scope.finishApproval();
+        return this.fetchImpl(url, init);
+      });
     } finally {
       scope.dispose();
     }
@@ -147,6 +148,18 @@ export class PassgrantAgentClient {
     extraHeaders: Record<string, string> = {},
     signal?: AbortSignal,
   ): Promise<Response> {
+    const init = await this.prepareSignedRequest(url, method, bodyBytes, extraHeaders, signal);
+    signal?.throwIfAborted();
+    return this.fetchImpl(url, init);
+  }
+
+  private async prepareSignedRequest(
+    url: string,
+    method: string,
+    bodyBytes: Uint8Array | undefined,
+    extraHeaders: HeadersInit,
+    signal?: AbortSignal,
+  ): Promise<RequestInit> {
     signal?.throwIfAborted();
     const { proof } = await createDpopProof({ keyPair: this.keyPair, method, url, body: bodyBytes });
     const headers = new Headers(extraHeaders);
@@ -156,8 +169,7 @@ export class PassgrantAgentClient {
     if (bodyBytes && method !== "GET" && method !== "HEAD") {
       init.body = new Uint8Array(bodyBytes);
     }
-    signal?.throwIfAborted();
-    return this.fetchImpl(url, init);
+    return init;
   }
 
   private async waitViaPolling(url: string, retryAfterMs: number, scope: RequestScope): Promise<string> {

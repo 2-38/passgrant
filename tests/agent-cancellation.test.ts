@@ -305,3 +305,45 @@ it.each(["callback", "poll"])("times out a blocked %s without replay", async (ph
   expect(count).toBe(phase === "callback" ? 1 : 2);
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it.each(["approval_timeout", "approval_expired"])("rechecks %s when replay signing finishes", async (code) => {
+  vi.useFakeTimers();
+  const start = Date.now();
+  let signatures = 0;
+  vi.spyOn(crypto.subtle, "sign").mockImplementation(async () => {
+    if (++signatures === 3) vi.setSystemTime(start + 200);
+    return new ArrayBuffer(64);
+  });
+  const send = vi.fn(async (input) => input === pollUrl ? Response.json(approved()) : Response.json({
+    ...await required().json(), expiresAt: (start + (code === "approval_expired" ? 100 : 1000)) / 1000,
+  }, { status: 428 }));
+  const approvalTimeoutMs = code === "approval_timeout" ? 100 : 1000;
+  await expect(client(send).fetch(url, { approvalTimeoutMs })).rejects.toMatchObject({ code });
+  expect(signatures).toBe(3);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it.each(["approval", "overall"])("keeps only the overall deadline once replay starts (%s)", async (deadline) => {
+  vi.useFakeTimers();
+  const dispatched = barrier();
+  const finish = barrier();
+  let calls = 0;
+  const agent = client(async () => {
+    if (++calls === 1) return required();
+    if (calls === 2) return Response.json(approved());
+    dispatched.open();
+    await finish.ready;
+    return new Response("deployed");
+  });
+  const result = agent.fetch(url, {
+    approvalTimeoutMs: 100, timeoutMs: deadline === "overall" ? 200 : 1000,
+  });
+  const check = deadline === "overall"
+    ? expect(result).rejects.toMatchObject({ code: "request_timeout" })
+    : expect(result.then((response) => response.text())).resolves.toBe("deployed");
+  await dispatched.ready;
+  await vi.advanceTimersByTimeAsync(250);
+  finish.open();
+  await check;
+  expect(calls).toBe(3);
+});

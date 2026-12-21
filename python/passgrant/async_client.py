@@ -97,6 +97,6 @@ class AsyncPassgrantAgentClient(_AgentBase):
             await asyncio.sleep(min(interval, deadline.remaining()))
 
         await asyncio.sleep(0)  # Deliver cancellation queued with the approval.
-        deadline.remaining()
         retry_headers = {**req_headers, "approval-proof": approval_proof}
-        return await self.send_signed_request(url, method, body, retry_headers)
+        req = await deadline.run(lambda: asyncio.to_thread(self._prepare, url, method, body, retry_headers))
+        return await asyncio.to_thread(self._send_approved, req, deadline)

@@ -435,7 +435,7 @@ enum IdempotencyEcho {
     Invalid,
 }
 
-fn send_signed_http(
+fn prepare_signed_http(
     agent: &ureq::Agent,
     key_pair: &AgentKeyPair,
     chain_header: &str,
@@ -443,7 +443,7 @@ fn send_signed_http(
     url: &str,
     body: Option<&[u8]>,
     extra_headers: &[(String, String)],
-) -> Result<(u16, IdempotencyEcho, String), String> {
+) -> Result<ureq::Request, String> {
     let (dpop, _) = create_dpop_proof(CreateDpopParams {
         key_pair,
         method,
@@ -461,10 +461,17 @@ fn send_signed_http(
     for (k, v) in extra_headers {
         req = req.set(k, v);
     }
+    Ok(req)
+}
 
+fn send_signed_http(
+    req: ureq::Request,
+    body: Option<&[u8]>,
+) -> Result<(u16, IdempotencyEcho, String), String> {
     let resp = match body {
         Some(bytes)
-            if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD") =>
+            if !req.method().eq_ignore_ascii_case("GET")
+                && !req.method().eq_ignore_ascii_case("HEAD") =>
         {
             req.send_bytes(bytes)
         }
@@ -505,6 +512,14 @@ fn run(cli: Cli) -> Result<(), String> {
 }
 
 fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String> {
+    run_with_clock(cli, key_manager, SystemTime::now)
+}
+
+fn run_with_clock(
+    cli: Cli,
+    key_manager: &KeyManager,
+    wall_clock: impl Fn() -> SystemTime,
+) -> Result<(), String> {
     match cli.command {
         Commands::Keygen {
             alg,
@@ -1043,7 +1058,7 @@ fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String
                 .timeout(Duration::from_secs(30))
                 .build();
 
-            let (status, resp_idem, resp_text) = send_signed_http(
+            let request = prepare_signed_http(
                 &agent,
                 &pair,
                 &chain_header,
@@ -1052,6 +1067,7 @@ fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String
                 body_bytes.as_deref(),
                 &req_headers,
             )?;
+            let (status, resp_idem, resp_text) = send_signed_http(request, body_bytes.as_deref())?;
 
             if status != 428 || no_wait {
                 println!("{resp_text}");
@@ -1090,9 +1106,7 @@ fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String
             let expiry = Duration::from_secs(info.expires_at as u64);
             let remaining = || {
                 let timeout_left = timeout.saturating_sub(started.elapsed());
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default();
+                let now = wall_clock().duration_since(UNIX_EPOCH).unwrap_or_default();
                 let expiry_left = expiry.saturating_sub(now);
                 if expiry_left.is_zero() {
                     Err("Approval request expired".to_string())
@@ -1105,7 +1119,7 @@ fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String
             let poll_interval = Duration::from_millis(info.retry_after_ms.max(50));
             let approval_proof = loop {
                 remaining()?;
-                let poll = send_signed_http(
+                let request = prepare_signed_http(
                     &agent,
                     &pair,
                     &chain_header,
@@ -1113,7 +1127,8 @@ fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String
                     &info.poll_url,
                     None,
                     &[],
-                );
+                )?;
+                let poll = send_signed_http(request, None);
                 remaining()?;
                 let (p_status, _, p_text) = poll?;
                 if !(200..300).contains(&p_status) {
@@ -1142,7 +1157,7 @@ fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String
             retry_headers.push(("Approval-Proof".to_string(), approval_proof));
 
             remaining()?;
-            let (final_status, _, final_text) = send_signed_http(
+            let replay = prepare_signed_http(
                 &agent,
                 &pair,
                 &chain_header,
@@ -1151,6 +1166,8 @@ fn run_with_key_manager(cli: Cli, key_manager: &KeyManager) -> Result<(), String
                 body_bytes.as_deref(),
                 &retry_headers,
             )?;
+            remaining()?;
+            let (final_status, _, final_text) = send_signed_http(replay, body_bytes.as_deref())?;
             println!("{final_text}");
             if (200..300).contains(&final_status) {
                 Ok(())
@@ -1619,6 +1636,7 @@ mod tests {
             ("expired", 1, Some("Approval request expired")),
             ("late-expiry", 2, Some("Approval request expired")),
             ("late-timeout", 2, Some("Timed out waiting")),
+            ("late-before-send", 2, Some("Approval request expired")),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
@@ -1780,7 +1798,17 @@ mod tests {
             if case == "no-wait" {
                 args.push("--no-wait");
             }
-            let result = run(Cli::parse_from(args));
+            let checks = std::cell::Cell::new(0);
+            let final_check = if case == "late-before-send" { 4 } else { 5 };
+            let result =
+                run_with_clock(Cli::parse_from(args), &KeyManager::system_default(), || {
+                    checks.set(checks.get() + 1);
+                    if checks.get() >= final_check {
+                        SystemTime::now() + Duration::from_secs(120)
+                    } else {
+                        SystemTime::now()
+                    }
+                });
             let listener = server.join().unwrap();
             assert_eq!(
                 listener.accept().unwrap_err().kind(),
@@ -1792,6 +1820,9 @@ mod tests {
                 assert!(error.contains(message), "{case}: {error}");
             } else {
                 assert!(result.is_ok(), "{case}: {result:?}");
+            }
+            if case == "late-before-send" || case == "matching" {
+                assert_eq!(checks.get(), 4, "{case}");
             }
         }
         let _ = fs::remove_dir_all(&dir);

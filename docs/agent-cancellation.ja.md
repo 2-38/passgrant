@@ -87,11 +87,12 @@ async def deploy(client: AsyncPassgrantAgentClient, url, keep_waiting):
 ## HTTP 428 を受け取ったとき
 
 TypeScript と Python のクライアントおよび Rust の `passgrant request` は既定で最大 5 分間承認を待ちます。
-待機時間を使い切るか、応答の `expiresAt` を過ぎると再送しません。期限後にポーリングで承認済みの応答が返った場合も同じです。
-同期処理が通信中の場合は、通信自体のタイムアウトまで制御が戻らないことがあります。
+再送を通信処理に渡す直前まで、待機時間と応答の `expiresAt` を確認します。
+ポーリングの応答や再送の署名が期限に間に合わなければ再送しません。非同期 Python では通信スレッドの実行待ちにも同じ期限が適用されます。
+送信開始後は通信自体のタイムアウトと、設定したリクエスト全体のタイムアウトが適用されます。
 SDK では `PassgrantError.code` で待機時間切れ（`approval_timeout`）、拒否（`approval_rejected`）、承認の期限切れ（`approval_expired`）を区別できます。
 不正な期限が返ると処理を止めます。再送には空でない文字列の承認証明が必要です。
-Rust CLI の 428 応答には、プロトコルで定めた必須項目がすべて必要です。
+Rust CLI の 428 応答にはプロトコルで定めた必須項目がすべて必要です。
 
 承認後は初回と同じ HTTP メソッド、本文、アプリケーションのヘッダー、`Idempotency-Key` を使います。
 新しい DPoP と `Approval-Proof` を付けて、最大 1 回再送します。

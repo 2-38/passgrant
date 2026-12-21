@@ -11,6 +11,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -318,6 +319,74 @@ class TestPythonClient(unittest.TestCase):
                                 asyncio.run(result)
                         self.assertEqual(caught.exception.code, "invalid_approval_proof")
                         self.assertEqual(send.call_count, 2)
+
+    def test_sync_and_async_check_deadline_at_replay_dispatch(self) -> None:
+        url = "https://agent.invalid/deploy"
+        key = AgentKeyPair.generate()
+        to_thread = asyncio.to_thread
+        for cls in (PassgrantAgentClient, AsyncPassgrantAgentClient):
+            phases = ["signing", "in_flight"]
+            if cls is AsyncPassgrantAgentClient:
+                phases.append("transport_queue")
+            for phase in phases:
+                for with_expiry in (False, True):
+                    with self.subTest(client=cls.__name__, phase=phase, with_expiry=with_expiry):
+                        clock = 100
+                        client = cls(key, [])
+                        prepare = client._prepare
+                        sent = []
+                        approvals = {"error": "approval_required", "pollUrl": url + "/status"}
+                        if with_expiry:
+                            approvals["expiresAt"] = 105
+
+                        def advance_clock():
+                            nonlocal clock
+                            clock += 6 if with_expiry else 11
+
+                        def prepare_request(*args):
+                            req = prepare(*args)
+                            if phase == "signing" and req.has_header("Approval-proof"):
+                                advance_clock()
+                            return req
+
+                        def send(req):
+                            sent.append(req.full_url)
+                            if len(sent) == 1:
+                                return AgentResponse(428, {}, json.dumps(approvals).encode())
+                            if len(sent) == 2:
+                                return AgentResponse(200, {}, b'{"status":"approved","approvalProof":"fixture"}')
+                            if phase == "in_flight":
+                                advance_clock()
+                            return AgentResponse(200, {}, b"deployed")
+
+                        async def queued_transport(fn, *args):
+                            if phase == "transport_queue" and fn == client._send_approved:
+                                def dispatch():
+                                    advance_clock()
+                                    return fn(*args)
+
+                                return await to_thread(dispatch)
+                            return await to_thread(fn, *args)
+
+                        client._prepare = prepare_request
+                        client._send = send
+                        fake_time = SimpleNamespace(monotonic=lambda: clock, time=lambda: clock)
+
+                        def request():
+                            result = client.request(url, approval_timeout_seconds=10)
+                            return asyncio.run(result) if asyncio.iscoroutine(result) else result
+
+                        with patch("passgrant.client.time", fake_time), patch("asyncio.to_thread", queued_transport):
+                            if phase == "in_flight":
+                                self.assertEqual(request().text(), "deployed")
+                                self.assertEqual(sent, [url, url + "/status", url])
+                            else:
+                                with self.assertRaises(PassgrantError) as caught:
+                                    request()
+                                self.assertEqual(
+                                    caught.exception.code, "approval_expired" if with_expiry else "approval_timeout",
+                                )
+                                self.assertEqual(sent, [url, url + "/status"])
 
     def test_sync_and_async_replay_over_loopback_and_stop_at_redirects(self) -> None:
         paths = []

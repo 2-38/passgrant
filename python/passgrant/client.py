@@ -129,6 +129,7 @@ class _AgentBase:
         self.key_pair = key_pair
         self.chain = chain
         self.timeout_seconds = timeout_seconds
+        self._opener = urllib.request.build_opener(_NoRedirect())
 
     @staticmethod
     def create_key_pair() -> AgentKeyPair:
@@ -186,9 +187,8 @@ class _AgentBase:
         )
 
     def _send(self, req: urllib.request.Request) -> AgentResponse:
-        opener = urllib.request.build_opener(_NoRedirect())
         try:
-            with opener.open(req, timeout=self.timeout_seconds) as resp:
+            with self._opener.open(req, timeout=self.timeout_seconds) as resp:
                 return AgentResponse(
                     status=resp.status,
                     headers=_response_headers(resp.headers),
@@ -206,6 +206,10 @@ class _AgentBase:
                 headers=headers_out,
                 body=body_out,
             )
+
+    def _send_approved(self, req: urllib.request.Request, deadline: _ApprovalDeadline) -> AgentResponse:
+        deadline.remaining()
+        return self._send(req)
 
 
 class PassgrantAgentClient(_AgentBase):
@@ -263,4 +267,5 @@ class PassgrantAgentClient(_AgentBase):
 
         deadline.remaining()
         retry_headers = {**req_headers, "approval-proof": approval_proof}
-        return self.send_signed_request(url, method, body, retry_headers)
+        req = self._prepare(url, method, body, retry_headers)
+        return self._send_approved(req, deadline)

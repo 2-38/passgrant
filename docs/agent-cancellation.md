@@ -88,10 +88,11 @@ finishes or hits its socket timeout (`timeout_seconds`, default 30 seconds).
 ## Handling HTTP 428
 
 The TypeScript and Python clients and Rust `passgrant request` allow five
-minutes by default for approval. Automatic replay stops when the wait times
-out or the server's `expiresAt` passes, including when a poll returns an
-approval after that deadline. A blocking HTTP call can still take until its
-transport timeout to return. In the SDKs, `PassgrantError.code` distinguishes
+minutes by default for approval. They check the wait limit and the server's
+`expiresAt` just before handing the signed replay to the transport. This
+covers late poll responses, signing, and a queued Python async transport
+call. Once replay starts, the transport's timeout and any overall request
+timeout still apply. In the SDKs, `PassgrantError.code` distinguishes
 `approval_timeout`, `approval_rejected`, and `approval_expired`.
 The clients reject invalid expiry values and require a non-empty proof string
 before replay. The Rust CLI requires the full HTTP 428 payload defined by the
