@@ -16,32 +16,35 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain (with wasm32-unknown-unknown)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # upstream master commit
         with:
+          toolchain: stable
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
 
       - name: Rust cargo cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Clippy lints (-D warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run Rust workspace unit & conformance tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Verify wasm32-unknown-unknown target build
-        run: cargo check -p passgrant-wasm --target wasm32-unknown-unknown
+        run: cargo check --locked -p passgrant-wasm --target wasm32-unknown-unknown
 
       - name: Build standalone release CLI and verify vectors
         run: |
-          cargo build --release -p passgrant-cli
+          cargo build --locked --release -p passgrant-cli
           ls -lh target/release/passgrant
           ./target/release/passgrant verify-vectors conformance/vectors.json
 
@@ -51,24 +54,28 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
 
       - name: Setup Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
 
       - name: Setup Rust toolchain for 3-way interop
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # upstream master commit
+        with:
+          toolchain: stable
 
       - name: Rust cargo cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install dependencies
         run: npm ci
@@ -100,7 +107,7 @@ jobs:
 
       - name: Build Rust CLI & Run 3-Way Rust <-> TS <-> Python Interop Suite
         run: |
-          cargo build --release -p passgrant-cli
+          cargo build --locked --release -p passgrant-cli
           npm run test:interop
 
       - name: Run 10-step Reference Server E2E Demo

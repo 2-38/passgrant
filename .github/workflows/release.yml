@@ -45,7 +45,9 @@ jobs:
             musl: false
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install musl-tools (Linux musl static target)
         if: matrix.musl
@@ -54,12 +56,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends musl-tools
 
       - name: Setup Rust toolchain (${{ matrix.target }})
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # upstream master commit
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Rust cargo cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release-cli-${{ matrix.target }}
 
@@ -85,7 +88,7 @@ jobs:
             "passgrant-$VERSION-${{ matrix.target }}"
 
       - name: Upload CLI release archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: cli-${{ matrix.target }}
           path: dist/passgrant-*.tar.gz
@@ -98,15 +101,18 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Rust toolchain (wasm32-unknown-unknown)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # upstream master commit
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
 
       - name: Rust cargo cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release-wasm
 
@@ -126,7 +132,7 @@ jobs:
             "passgrant-wasm-$VERSION-wasm32-unknown-unknown"
 
       - name: Upload WASM release archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: wasm-wasm32-unknown-unknown
           path: dist/passgrant-wasm-*.tar.gz
@@ -140,7 +146,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Download all release archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           path: release-assets
           merge-multiple: true
@@ -167,7 +173,7 @@ jobs:
           sha256sum --strict -c SHA256SUMS.txt
 
       - name: Upload verified release files
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: verified-release
           path: release-assets/
@@ -186,13 +192,13 @@ jobs:
       attestations: write
     steps:
       - name: Download verified release files
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: verified-release
           path: release-assets
 
       - name: Generate GitHub Artifact Attestations
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
         with:
           subject-path: release-assets/*
 
@@ -206,13 +212,13 @@ jobs:
       contents: write
     steps:
       - name: Download verified release files
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: verified-release
           path: release-assets
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           generate_release_notes: true
           fail_on_unmatched_files: true
