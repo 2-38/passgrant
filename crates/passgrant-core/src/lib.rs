@@ -1058,7 +1058,7 @@ mod tests {
         assert_eq!(err.code, "dpop_invalid_signature");
         assert_eq!(err.status, 401);
 
-        // 3. Negative/NaN child max_amount rejected even when parent omits max_amount
+        // 3. Negative/NaN/Inf child and parent max_amount rejected fail-closed
         for bad in [-1.0_f64, f64::NAN, f64::INFINITY] {
             let err = assert_constraints_attenuated(
                 &MandateConstraints::default(),
@@ -1070,6 +1070,20 @@ mod tests {
             .unwrap_err();
             assert_eq!(err.code, "constraint_escalation");
             assert_eq!(err.status, 403);
+
+            let parent_err = assert_constraints_attenuated(
+                &MandateConstraints {
+                    max_amount: Some(bad),
+                    ..MandateConstraints::default()
+                },
+                &MandateConstraints {
+                    max_amount: Some(10.0),
+                    ..MandateConstraints::default()
+                },
+            )
+            .unwrap_err();
+            assert_eq!(parent_err.code, "constraint_escalation");
+            assert_eq!(parent_err.status, 403);
         }
 
         // 4. Malformed sub-mandate signature base64url -> 403 invalid_sub_mandate_signature

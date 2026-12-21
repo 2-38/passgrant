@@ -66,8 +66,17 @@ def assert_constraints_attenuated(parent: Dict[str, Any], child: Dict[str, Any])
             )
 
     if "maxRequests" in parent and parent["maxRequests"] is not None:
+        parent_val = parent["maxRequests"]
         val = child.get("maxRequests")
-        if not isinstance(val, int) or isinstance(val, bool) or val > parent["maxRequests"] or val < 0:
+        if (
+            not isinstance(parent_val, int)
+            or isinstance(parent_val, bool)
+            or parent_val < 0
+            or not isinstance(val, int)
+            or isinstance(val, bool)
+            or val > parent_val
+            or val < 0
+        ):
             raise PassgrantError("constraint_escalation", "Sub-Mandate maxRequests exceeds parent limit")
 
     if "allowedHosts" in parent and parent["allowedHosts"] is not None:

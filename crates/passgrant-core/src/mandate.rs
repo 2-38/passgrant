@@ -267,6 +267,12 @@ pub fn assert_constraints_attenuated(
         }
     }
     if let Some(p_max) = parent.max_amount {
+        if !p_max.is_finite() || p_max < 0.0 {
+            return Err(PassgrantError::forbidden(
+                "constraint_escalation",
+                "Sub-Mandate maxAmount exceeds parent limit",
+            ));
+        }
         match child.max_amount {
             Some(c_max) if c_max.is_finite() && c_max >= 0.0 && c_max <= p_max => {}
             _ => {

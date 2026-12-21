@@ -106,9 +106,9 @@ On every request, the server MUST walk the chain `[root, sub_1, ..., sub_k]` and
 4. `child.scopes ⊆ parent.scopes` (a child MUST NOT add new scopes or promote a `stepUpScope` into `scopes`).
 5. `child.stepUpScopes ⊆ parent.stepUpScopes`.
 6. **Constraints attenuation:**
-   - `maxAmount`: if defined on parent, MUST be defined on child with `0 <= child.maxAmount <= parent.maxAmount`.
+   - `maxAmount`: finite non-negative number (`>= 0`); if defined on parent, MUST be defined on child with `0 <= child.maxAmount <= parent.maxAmount` (if defined on child without a parent limit, MUST still be finite and `>= 0`). JSON `null` is treated as unset across SDKs.
    - `currency`: if defined on parent, MUST equal parent's `currency`.
-   - `maxRequests`: if defined on parent, MUST be defined on child with `0 <= child.maxRequests <= parent.maxRequests`.
+   - `maxRequests`: non-negative integer (`>= 0`; JSON floats are rejected in typed SDKs such as Rust and Python); if defined on parent, MUST be defined on child with `0 <= child.maxRequests <= parent.maxRequests` (if defined on child without a parent limit, MUST still be a non-negative integer). JSON `null` is treated as unset across SDKs.
    - `allowedHosts`: if defined on parent, `child.allowedHosts ⊆ parent.allowedHosts`.
    - `allowedMethods`: if defined on parent, `child.allowedMethods ⊆ parent.allowedMethods` (case-insensitive).
    - `allowedPaths`: if defined on parent, every child path MUST equal or be a stricter sub-path of at least one parent path prefix.

@@ -223,7 +223,7 @@ export function assertConstraintsAttenuated(
   parent: MandateConstraints,
   child: MandateConstraints,
 ): void {
-  if (child.maxAmount !== undefined) {
+  if (child.maxAmount !== undefined && child.maxAmount !== null) {
     if (typeof child.maxAmount !== "number" || !Number.isFinite(child.maxAmount) || child.maxAmount < 0) {
       throw new PassgrantError(
         "constraint_escalation",
@@ -232,18 +232,26 @@ export function assertConstraintsAttenuated(
       );
     }
   }
-  if (parent.maxAmount !== undefined) {
-    if (typeof child.maxAmount !== "number" || !Number.isFinite(child.maxAmount) || child.maxAmount > parent.maxAmount || child.maxAmount < 0) {
+  if (parent.maxAmount !== undefined && parent.maxAmount !== null) {
+    if (
+      typeof parent.maxAmount !== "number" ||
+      !Number.isFinite(parent.maxAmount) ||
+      parent.maxAmount < 0 ||
+      typeof child.maxAmount !== "number" ||
+      !Number.isFinite(child.maxAmount) ||
+      child.maxAmount > parent.maxAmount ||
+      child.maxAmount < 0
+    ) {
       throw new PassgrantError("constraint_escalation", "Sub-Mandate maxAmount exceeds parent limit", 403);
     }
   }
-  if (parent.currency !== undefined) {
+  if (parent.currency !== undefined && parent.currency !== null) {
     if (child.currency !== parent.currency) {
       throw new PassgrantError("constraint_escalation", "Sub-Mandate currency cannot differ from parent", 403);
     }
   }
-  if (child.maxRequests !== undefined) {
-    if (typeof child.maxRequests !== "number" || !Number.isInteger(child.maxRequests) || child.maxRequests < 0) {
+  if (child.maxRequests !== undefined && child.maxRequests !== null) {
+    if (typeof child.maxRequests !== "number" || !Number.isSafeInteger(child.maxRequests) || child.maxRequests < 0) {
       throw new PassgrantError(
         "constraint_escalation",
         "Sub-Mandate maxRequests must be a non-negative integer",
@@ -251,10 +259,13 @@ export function assertConstraintsAttenuated(
       );
     }
   }
-  if (parent.maxRequests !== undefined) {
+  if (parent.maxRequests !== undefined && parent.maxRequests !== null) {
     if (
+      typeof parent.maxRequests !== "number" ||
+      !Number.isSafeInteger(parent.maxRequests) ||
+      parent.maxRequests < 0 ||
       typeof child.maxRequests !== "number" ||
-      !Number.isInteger(child.maxRequests) ||
+      !Number.isSafeInteger(child.maxRequests) ||
       child.maxRequests > parent.maxRequests ||
       child.maxRequests < 0
     ) {
