@@ -583,7 +583,15 @@ pub fn verify_sub_mandate_hops<R: RevocationStore>(
 
         let child_payload_enum = MandatePayload::Sub(child.payload.clone());
         let signing_bytes = mandate_signing_input(&child_payload_enum)?;
-        let sig_bytes = base64url_decode(&child.proof.signature)?;
+        let sig_bytes = base64url_decode(&child.proof.signature).map_err(|_| {
+            PassgrantError::forbidden(
+                "invalid_sub_mandate_signature",
+                format!(
+                    "Invalid Sub-Mandate signature encoding at depth {}",
+                    idx + 1
+                ),
+            )
+        })?;
         if !verify_with_public_jwk(&parent_pub, &sig_bytes, &signing_bytes)? {
             return Err(PassgrantError::forbidden(
                 "invalid_sub_mandate_signature",

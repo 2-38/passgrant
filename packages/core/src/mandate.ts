@@ -223,6 +223,15 @@ export function assertConstraintsAttenuated(
   parent: MandateConstraints,
   child: MandateConstraints,
 ): void {
+  if (child.maxAmount !== undefined) {
+    if (typeof child.maxAmount !== "number" || !Number.isFinite(child.maxAmount) || child.maxAmount < 0) {
+      throw new PassgrantError(
+        "constraint_escalation",
+        "Sub-Mandate maxAmount must be finite and non-negative",
+        403,
+      );
+    }
+  }
   if (parent.maxAmount !== undefined) {
     if (typeof child.maxAmount !== "number" || !Number.isFinite(child.maxAmount) || child.maxAmount > parent.maxAmount || child.maxAmount < 0) {
       throw new PassgrantError("constraint_escalation", "Sub-Mandate maxAmount exceeds parent limit", 403);
@@ -231,6 +240,15 @@ export function assertConstraintsAttenuated(
   if (parent.currency !== undefined) {
     if (child.currency !== parent.currency) {
       throw new PassgrantError("constraint_escalation", "Sub-Mandate currency cannot differ from parent", 403);
+    }
+  }
+  if (child.maxRequests !== undefined) {
+    if (typeof child.maxRequests !== "number" || !Number.isInteger(child.maxRequests) || child.maxRequests < 0) {
+      throw new PassgrantError(
+        "constraint_escalation",
+        "Sub-Mandate maxRequests must be a non-negative integer",
+        403,
+      );
     }
   }
   if (parent.maxRequests !== undefined) {
@@ -409,7 +427,16 @@ export async function verifyMandateChain(params: {
 
     // Signature by parent's public key
     const signingBytes = mandateSigningInput(child.payload);
-    const sigBytes = base64UrlDecode(child.proof.signature);
+    let sigBytes: Uint8Array;
+    try {
+      sigBytes = base64UrlDecode(child.proof.signature);
+    } catch {
+      throw new PassgrantError(
+        "invalid_sub_mandate_signature",
+        `Invalid Sub-Mandate signature encoding at depth ${i}`,
+        403,
+      );
+    }
     const ok = await verifyWithPublicJwk(parent.agentPublicKey, sigBytes, signingBytes);
     if (!ok) {
       throw new PassgrantError("invalid_sub_mandate_signature", `Sub-Mandate signature invalid at depth ${i}`, 403);

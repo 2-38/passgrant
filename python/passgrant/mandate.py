@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from typing import Any, Dict, List, Optional
 
@@ -23,14 +24,41 @@ def _unique_sorted(items: List[str]) -> List[str]:
 
 
 def assert_constraints_attenuated(parent: Dict[str, Any], child: Dict[str, Any]) -> None:
+    if "maxAmount" in child and child["maxAmount"] is not None:
+        val = child["maxAmount"]
+        if (
+            not isinstance(val, (int, float))
+            or isinstance(val, bool)
+            or not math.isfinite(val)
+            or val < 0
+        ):
+            raise PassgrantError(
+                "constraint_escalation",
+                "Sub-Mandate maxAmount must be finite and non-negative",
+            )
+
     if "maxAmount" in parent and parent["maxAmount"] is not None:
         val = child.get("maxAmount")
-        if not isinstance(val, (int, float)) or isinstance(val, bool) or val > parent["maxAmount"] or val < 0:
+        if (
+            not isinstance(val, (int, float))
+            or isinstance(val, bool)
+            or not math.isfinite(val)
+            or val > parent["maxAmount"]
+            or val < 0
+        ):
             raise PassgrantError("constraint_escalation", "Sub-Mandate maxAmount exceeds parent limit")
 
     if "currency" in parent and parent["currency"] is not None:
         if child.get("currency") != parent["currency"]:
             raise PassgrantError("constraint_escalation", "Sub-Mandate currency cannot differ from parent")
+
+    if "maxRequests" in child and child["maxRequests"] is not None:
+        val = child["maxRequests"]
+        if not isinstance(val, int) or isinstance(val, bool) or val < 0:
+            raise PassgrantError(
+                "constraint_escalation",
+                "Sub-Mandate maxRequests must be a non-negative integer",
+            )
 
     if "maxRequests" in parent and parent["maxRequests"] is not None:
         val = child.get("maxRequests")

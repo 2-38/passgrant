@@ -13,6 +13,8 @@ sys.path.insert(0, str(ROOT_DIR / "python"))
 
 from passgrant import (
     AgentKeyPair,
+    PassgrantError,
+    assert_constraints_attenuated,
     b64url_decode,
     b64url_encode,
     canonicalize_json,
@@ -176,6 +178,21 @@ class TestConformanceVectors(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIsNotNone(ts_decoded)
         self.assertEqual(ts_decoded["htm"], "DELETE")
+
+    def test_constraints_attenuation_rejects_nan_inf_and_negative_values(self) -> None:
+        # Reject NaN / Inf / negative maxAmount both with and without parent maxAmount
+        for parent in ({}, {"maxAmount": 100}):
+            for bad in (float("nan"), float("inf"), float("-inf"), -1, True):
+                with self.assertRaises(PassgrantError) as ctx:
+                    assert_constraints_attenuated(parent, {"maxAmount": bad})
+                self.assertEqual(ctx.exception.code, "constraint_escalation")
+
+        # Reject negative / float / bool maxRequests even when parent omits maxRequests
+        for parent in ({}, {"maxRequests": 10}):
+            for bad in (-1, 1.5, True):
+                with self.assertRaises(PassgrantError) as ctx:
+                    assert_constraints_attenuated(parent, {"maxRequests": bad})
+                self.assertEqual(ctx.exception.code, "constraint_escalation")
 
 
 if __name__ == "__main__":

@@ -1000,4 +1000,141 @@ mod tests {
             "invalid_signature"
         );
     }
+
+    #[test]
+    fn dpop_and_sub_mandate_malformed_inputs_return_structured_auth_errors() {
+        let mut store = MemoryStore::new();
+        let agent = AgentKeyPair::generate(AgentKeyAlgorithm::Ed25519).unwrap();
+        let now = 1_766_200_100i64;
+        let body_hash = compute_body_hash(Some(b"{}"));
+
+        // 1. Malformed htu URL -> 401 dpop_htu_mismatch
+        let bad_htu_payload = base64url_encode(
+            format!(
+                r#"{{"htm":"POST","htu":"not-a-valid-url","iat":{now},"jti":"jti_bad_htu_01","bodyHash":"{body_hash}"}}"#
+            )
+            .as_bytes(),
+        );
+        let err = verify_dpop_proof(VerifyDpopParams {
+            proof: &format!("{bad_htu_payload}.AAAA"),
+            expected_method: "POST",
+            expected_url: "https://api.example/v1/pay",
+            expected_body_hash: &body_hash,
+            public_jwk: agent.public_jwk(),
+            agent_jkt: agent.jkt(),
+            jti_store: &mut store,
+            now,
+            max_age_seconds: DEFAULT_DPOP_MAX_AGE_SECONDS,
+            clock_skew_seconds: DEFAULT_DPOP_CLOCK_SKEW_SECONDS,
+        })
+        .unwrap_err();
+        assert_eq!(err.code, "dpop_htu_mismatch");
+        assert_eq!(err.status, 401);
+
+        // 2. Malformed base64url signature encoding -> 401 dpop_invalid_signature
+        let (valid_proof, _) = create_dpop_proof(CreateDpopParams {
+            key_pair: &agent,
+            method: "POST",
+            url: "https://api.example/v1/pay",
+            body: Some(b"{}"),
+            iat: now,
+            jti: Some("jti_bad_sig_01".to_string()),
+        })
+        .unwrap();
+        let header_part = valid_proof.split('.').next().unwrap();
+        let err = verify_dpop_proof(VerifyDpopParams {
+            proof: &format!("{header_part}.not!valid=base64url"),
+            expected_method: "POST",
+            expected_url: "https://api.example/v1/pay",
+            expected_body_hash: &body_hash,
+            public_jwk: agent.public_jwk(),
+            agent_jkt: agent.jkt(),
+            jti_store: &mut store,
+            now,
+            max_age_seconds: DEFAULT_DPOP_MAX_AGE_SECONDS,
+            clock_skew_seconds: DEFAULT_DPOP_CLOCK_SKEW_SECONDS,
+        })
+        .unwrap_err();
+        assert_eq!(err.code, "dpop_invalid_signature");
+        assert_eq!(err.status, 401);
+
+        // 3. Negative/NaN child max_amount rejected even when parent omits max_amount
+        for bad in [-1.0_f64, f64::NAN, f64::INFINITY] {
+            let err = assert_constraints_attenuated(
+                &MandateConstraints::default(),
+                &MandateConstraints {
+                    max_amount: Some(bad),
+                    ..MandateConstraints::default()
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "constraint_escalation");
+            assert_eq!(err.status, 403);
+        }
+
+        // 4. Malformed sub-mandate signature base64url -> 403 invalid_sub_mandate_signature
+        let rp_id = "api.example";
+        let origin = "https://api.example";
+        let passkey = AgentKeyPair::generate(AgentKeyAlgorithm::ES256).unwrap();
+        store.save_credential(make_credential(&passkey, "cred_bad_sub", "sub_a", rp_id, 0));
+        let root_payload = create_root_mandate_payload(CreateRootMandateParams {
+            mandate_id: Some("mnd_bad_sub_root".to_string()),
+            subject: "sub_a".to_string(),
+            rp_id: rp_id.to_string(),
+            agent_jkt: agent.jkt().to_string(),
+            scopes: vec!["repo:read".to_string()],
+            step_up_scopes: vec![],
+            constraints: MandateConstraints::default(),
+            max_depth: 1,
+            issued_at: now - 10,
+            expires_at: now + 3600,
+        })
+        .unwrap();
+        let root_digest =
+            compute_mandate_digest(&MandatePayload::Root(root_payload.clone())).unwrap();
+        let assertion = sign_webauthn_assertion(
+            &passkey,
+            "cred_bad_sub",
+            rp_id,
+            origin,
+            &root_digest,
+            FLAG_UP | FLAG_UV,
+            1,
+            true,
+        )
+        .unwrap();
+        let root_env = MandateEnvelope::Root(build_root_mandate_envelope(
+            root_payload,
+            agent.public_jwk().clone(),
+            assertion,
+        ));
+        let child_agent = AgentKeyPair::generate(AgentKeyAlgorithm::Ed25519).unwrap();
+        let mut sub = issue_sub_mandate(IssueSubMandateParams {
+            parent: &root_env,
+            parent_key_pair: &agent,
+            child_agent_public_key: child_agent.public_jwk().clone(),
+            mandate_id: Some("sub_bad_sig".to_string()),
+            scopes: vec!["repo:read".to_string()],
+            step_up_scopes: vec![],
+            constraints: None,
+            max_depth: Some(1),
+            issued_at: now,
+            expires_at: now + 1800,
+        })
+        .unwrap();
+        sub.proof.signature = "not!valid=base64url".to_string();
+        let rev_store = MemoryStore::new();
+        let err = verify_mandate_chain(VerifyMandateChainParams {
+            chain: &[root_env, MandateEnvelope::Sub(sub)],
+            expected_rp_id: rp_id,
+            expected_origins: &[origin.to_string()],
+            credential_store: &mut store,
+            revocation_store: &rev_store,
+            now,
+            update_sign_count: false,
+        })
+        .unwrap_err();
+        assert_eq!(err.code, "invalid_sub_mandate_signature");
+        assert_eq!(err.status, 403);
+    }
 }
