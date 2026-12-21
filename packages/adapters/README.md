@@ -292,3 +292,17 @@ After building core and adapters, run the following command to install the tarba
 ```bash
 bash packages/adapters/integration/storage/run.sh
 ```
+
+### Local Cloudflare Workers and D1
+
+From the repository root, use Node.js 22.19 or later and GNU `timeout`.
+
+```sh
+npm ci
+npm exec -- tsc -b packages/core packages/adapters
+bash packages/adapters/integration/d1/run.sh
+```
+
+The runner installs the two npm tarballs and the locked test tools in a fresh temporary directory. Dependency installation may use the npm registry. The test itself uses only loopback traffic and an isolated Miniflare/workerd D1 binding with synthetic credentials. It requires no Cloudflare account or token.
+
+The test covers schema reapplication, approval round-trips, concurrent Approval-Proof and DPoP `jti` consumption, `jti` reuse at expiry, pruning counts, and Step-Up approval and Root revocation through the Workers handler. Hosted D1 behavior and real authenticator interactions are outside its scope.

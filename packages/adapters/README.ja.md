@@ -290,3 +290,17 @@ core と adapters をビルドした後、次のコマンドで配布用パッ�
 ```bash
 bash packages/adapters/integration/storage/run.sh
 ```
+
+### ローカルでの Cloudflare Workers と D1 のテスト
+
+Node.js 22.19 以降と GNU `timeout` を用意し、リポジトリのルートで次のコマンドを実行します。
+
+```sh
+npm ci
+npm exec -- tsc -b packages/core packages/adapters
+bash packages/adapters/integration/d1/run.sh
+```
+
+スクリプトは core と adapters の npm パッケージ、およびロックファイルで指定したテスト用ツールを一時ディレクトリにインストールします。インストール時に npm レジストリへ接続する場合があります。テストは分離した Miniflare/workerd の D1 バインディングとテスト用の認証情報を使い、通信先はループバックに限られます。Cloudflare のアカウントやトークンは不要です。
+
+スキーマの再適用、承認の保存と読み出し、期限切れになった DPoP の `jti` の再利用、期限切れデータの処理件数を確認します。同じ Approval-Proof または `jti` を消費する要求が重なったときは、いずれも 1 件だけが成功することを確認します。Workers ハンドラーを通して Step-Up の承認から処理の再試行までを試し、Root Mandate の失効後は要求が拒否されることも検証します。Cloudflare が提供する D1 サービスと実機の認証器は対象外です。

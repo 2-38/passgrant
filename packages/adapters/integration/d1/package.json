@@ -1,0 +1,9 @@
+{
+  "name": "passgrant-local-d1",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261217.0"
+  }
+}
