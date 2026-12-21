@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { PassgrantAgentClient, type RootMandateEnvelope, generateAgentKeyPair } from "@passgrant/core";
 import { expect, test } from "@playwright/test";
 import { startNodeReferenceServer } from "../../examples/reference-server/dist/server.js";
@@ -21,7 +22,7 @@ async function enableVirtualPasskey(page: import("@playwright/test").Page) {
 test.describe("Passgrant Approver PWA real-browser WebAuthn E2E", () => {
   test("real passkey registration -> Root & Sub-Mandate -> Step-Up approval -> resume -> Kill Switch + responsive/CSP/i18n/theme checks", async ({
     page,
-  }) => {
+  }, testInfo) => {
     const srv = await startNodeReferenceServer(0, "localhost");
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
@@ -226,9 +227,11 @@ test.describe("Passgrant Approver PWA real-browser WebAuthn E2E", () => {
       await expect(page.locator("#vcode-value")).toHaveText(verificationCode);
       await expect(page.locator("#action-title")).toContainText("v2.6.0-rc1");
 
-      const screenshotDir = process.env.PASSGRANT_SCREENSHOT_DIR || "/tmp";
+      const screenshotDir = process.env.PASSGRANT_SCREENSHOT_DIR;
+      const screenshotPath = (filename: string) =>
+        screenshotDir ? join(screenshotDir, filename) : testInfo.outputPath(filename);
       // Capture 1280px desktop screenshot (JA Light)
-      await page.screenshot({ path: `${screenshotDir}/passgrant-approver-1280.png`, fullPage: true });
+      await page.screenshot({ path: screenshotPath("passgrant-approver-1280.png"), fullPage: true });
 
       const matrix: Array<{ width: number; height: number; lang: "ja" | "en"; theme: "light" | "dark" }> = [
         { width: 1280, height: 800, lang: "ja", theme: "light" },
@@ -258,7 +261,7 @@ test.describe("Passgrant Approver PWA real-browser WebAuthn E2E", () => {
 
         if (cfg.width === 375 && cfg.lang === "ja" && cfg.theme === "light") {
           await page.waitForTimeout(250);
-          await page.screenshot({ path: `${screenshotDir}/passgrant-approver-375.png`, fullPage: true });
+          await page.screenshot({ path: screenshotPath("passgrant-approver-375.png"), fullPage: true });
         }
       }
 

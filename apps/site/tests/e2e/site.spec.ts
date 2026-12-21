@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { startLocalSiteServer } from "../local-server.js";
 
@@ -20,7 +21,7 @@ async function enableVirtualPasskey(page: import("@playwright/test").Page) {
 test.describe("passgrant.2-38.com Live Sandbox Real-Browser WebAuthn E2E", () => {
   test("Steps 1-4 full passkey flow, Approver PWA view, responsive 375/1280 x JA/EN x Light/Dark, zero CSP/console errors", async ({
     page,
-  }) => {
+  }, testInfo) => {
     const srv = await startLocalSiteServer(0);
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
@@ -92,10 +93,12 @@ test.describe("passgrant.2-38.com Live Sandbox Real-Browser WebAuthn E2E", () =>
       await expect(page.locator("#step4-proofs")).toContainText("mandate_revoked");
 
       // Capture 1280px desktop screenshot from top of page (JA Light with Steps 1-4 completed!)
-      const screenshotDir = process.env.PASSGRANT_SCREENSHOT_DIR || "/tmp";
+      const screenshotDir = process.env.PASSGRANT_SCREENSHOT_DIR;
+      const screenshotPath = (filename: string) =>
+        screenshotDir ? join(screenshotDir, filename) : testInfo.outputPath(filename);
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.waitForTimeout(150);
-      await page.screenshot({ path: `${screenshotDir}/passgrant-site-1280.png`, fullPage: true });
+      await page.screenshot({ path: screenshotPath("passgrant-site-1280.png"), fullPage: true });
 
       // Test snippet tabs switch cleanly
       await page.locator("#tab-ts").click();
@@ -131,7 +134,7 @@ test.describe("passgrant.2-38.com Live Sandbox Real-Browser WebAuthn E2E", () =>
         if (cfg.width === 375 && cfg.lang === "ja" && cfg.theme === "light") {
           await page.evaluate(() => window.scrollTo(0, 0));
           await page.waitForTimeout(200);
-          await page.screenshot({ path: `${screenshotDir}/passgrant-site-375.png`, fullPage: true });
+          await page.screenshot({ path: screenshotPath("passgrant-site-375.png"), fullPage: true });
         }
       }
 
