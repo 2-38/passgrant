@@ -336,18 +336,31 @@ pub fn verify_webauthn_assertion_with_hook(
     let valid = match params.credential.alg {
         CoseAlgorithm::Es256 => {
             let verifying_key = p256_verifying_key_from_jwk(&params.credential.public_key_jwk)?;
-            // Accept both standard WebAuthn ASN.1 DER and raw 64-byte IEEE P1363 signatures.
-            let p1363_bytes: [u8; 64] = if raw_sig.len() == 64 && raw_sig[0] != 0x30 {
-                raw_sig.as_slice().try_into().map_err(|_| {
-                    PassgrantError::forbidden("invalid_signature", "Invalid raw P-256 signature")
-                })?
-            } else {
-                der_to_p1363(&raw_sig)?
-            };
-            let sig = P256Signature::from_slice(&p1363_bytes).map_err(|_| {
-                PassgrantError::forbidden("invalid_signature", "Malformed P-256 ECDSA signature")
-            })?;
-            verifying_key.verify(&signed_data, &sig).is_ok()
+            // Both encodings can be 64 bytes and start with the DER SEQUENCE tag.
+            // Try raw verification in that case before falling back to strict DER.
+            let raw_verified = raw_sig.len() == 64
+                && raw_sig[0] == 0x30
+                && P256Signature::from_slice(&raw_sig)
+                    .is_ok_and(|sig| verifying_key.verify(&signed_data, &sig).is_ok());
+            raw_verified || {
+                let p1363_bytes: [u8; 64] = if raw_sig.len() == 64 && raw_sig[0] != 0x30 {
+                    raw_sig.as_slice().try_into().map_err(|_| {
+                        PassgrantError::forbidden(
+                            "invalid_signature",
+                            "Invalid raw P-256 signature",
+                        )
+                    })?
+                } else {
+                    der_to_p1363(&raw_sig)?
+                };
+                let sig = P256Signature::from_slice(&p1363_bytes).map_err(|_| {
+                    PassgrantError::forbidden(
+                        "invalid_signature",
+                        "Malformed P-256 ECDSA signature",
+                    )
+                })?;
+                verifying_key.verify(&signed_data, &sig).is_ok()
+            }
         }
         CoseAlgorithm::EdDsa => {
             if params.credential.public_key_jwk.kty != "OKP"
