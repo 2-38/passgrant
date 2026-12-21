@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { createServer } from "node:http";
 import { PassgrantAgentClient, type MandateChain } from "@passgrant/core";
 
 const url = "https://agent.invalid/deploy";
@@ -128,21 +129,135 @@ it.each(["abort", "timeout"])("releases a blocked SSE reader on %s", async (mode
 
 it.each(["poll", "sse"] as const)("replays exactly once after %s with fresh proof", async (waitMode) => {
   const body = new Uint8Array([1, 2]);
+  const headers = { "iDeMpOtEnCy-KeY": "original", "X-Job": "deploy" };
   const calls: Request[] = [];
   const agent = client(async (input, init) => {
     calls.push(new Request(input, init));
     if (input === pollUrl) return Response.json(approved());
     if (input === eventsUrl) return new Response(`data: ${JSON.stringify(approved())}\r\n\r\n`);
-    return required();
+    if (calls.length > 1) return new Response("deployed");
+    return Response.json({
+      ...await required().json(), approvalUrl: "https://human.invalid/approve",
+    }, { status: 428, headers: waitMode === "poll" ? { "idEMPOTENCY-key": "original" } : {} });
   });
-  const result = await agent.fetch(url, { method: "POST", body, waitMode, onApprovalRequired() { body.fill(0); } });
-  expect(result.status).toBe(428);
+  const result = await agent.fetch(url, { method: "POST", body, headers, waitMode, onApprovalRequired(info) {
+    body.fill(0);
+    headers["iDeMpOtEnCy-KeY"] = "changed";
+    headers["X-Job"] = "changed";
+    info.pollUrl = info.eventsUrl = "https://elsewhere.invalid";
+  } });
+  expect(result.status).toBe(200);
   expect(calls.length).toBe(3);
-  const [first, , last] = calls as [Request, Request, Request];
+  const [first, status, last] = calls as [Request, Request, Request];
+  expect(status.url).toBe(waitMode === "poll" ? pollUrl : eventsUrl);
+  expect(calls.map((request) => request.redirect)).toEqual(["manual", "manual", "manual"]);
+  expect(last.method).toBe(first.method);
   expect(await last.arrayBuffer()).toEqual(await first.arrayBuffer());
   expect(last.headers.has("Approval-Proof")).toBe(true);
-  expect(first.headers.get("Idempotency-Key") === last.headers.get("Idempotency-Key")).toBe(true);
+  expect(first.headers.get("Idempotency-Key")).toBe("original");
+  expect(last.headers.get("Idempotency-Key")).toBe("original");
+  expect(last.headers.get("X-Job")).toBe("deploy");
   expect(first.headers.get("DPoP") !== last.headers.get("DPoP")).toBe(true);
+});
+
+it.each([
+  ["poll", "https://other.invalid/status"],
+  ["sse", "https://agent.invalid:444/events"],
+  ["poll", "http://agent.invalid/status"],
+  ["sse", "https://name@agent.invalid/events"],
+  ["poll", "https://@agent.invalid/status"],
+  ["sse", "file:///events"],
+  ["poll", "/status"],
+] as const)("rejects %s at %s before notification or follow-up", async (waitMode, statusUrl) => {
+  const send = vi.fn(async () => Response.json({
+    error: "approval_required", pollUrl: statusUrl, eventsUrl: statusUrl,
+  }, { status: 428 }));
+  const notify = vi.fn();
+  await expect(client(send).fetch(url, { waitMode, onApprovalRequired: notify }))
+    .rejects.toMatchObject({ code: "approval_status_origin" });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it("rejects a different echo and leaves manual 428 handling to the caller", async () => {
+  const send = vi.fn(async () => Response.json(await required().json(), {
+    status: 428, headers: { "iDEMPOTENCY-Key": "different" },
+  }));
+  const agent = client(send);
+  const options = { headers: { "idempotency-key": "from-header" }, idempotencyKey: "original" };
+  await expect(agent.fetch(url, options)).rejects.toMatchObject({ code: "idempotency_key_mismatch" });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect((await agent.fetch(url, { ...options, autoWaitForApproval: false })).status).toBe(428);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("accepts a normalized same origin", async () => {
+  const safePoll = "HTTPS://AGENT.INVALID:443/status";
+  const send = vi.fn(async (input: RequestInfo | URL) => input === safePoll
+    ? Response.json(approved())
+    : Response.json({ error: "approval_required", pollUrl: safePoll }, { status: 428 }));
+  await client(send).fetch(url);
+  expect(send.mock.calls.map(([input]) => input)).toEqual([url, safePoll, url]);
+});
+
+it.each([null, "123", true, -1, Number.MAX_SAFE_INTEGER + 1])(
+  "rejects invalid expiry %j before polling", async (expiresAt) => {
+    const send = vi.fn(async () => Response.json({
+      ...await required().json(), expiresAt,
+    }, { status: 428 }));
+    await expect(client(send).fetch(url)).rejects.toMatchObject({ code: "invalid_approval_expiry" });
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(["poll", "sse"] as const)("rejects malformed approval proofs received via %s", async (waitMode) => {
+  for (const approvalProof of [undefined, "", " ", 17, {}]) {
+    const payload = { status: "approved", approvalProof };
+    const send = vi.fn(async (input) => {
+      if (input === pollUrl) return Response.json(payload);
+      if (input === eventsUrl) return new Response(`data: ${JSON.stringify(payload)}\n\n`);
+      return required();
+    });
+    await expect(client(send).fetch(url, { waitMode })).rejects.toMatchObject({ code: "invalid_approval_proof" });
+    expect(send).toHaveBeenCalledTimes(2);
+  }
+});
+
+it("replays over loopback HTTP and stops at redirects before reaching their target", async () => {
+  const paths: string[] = [];
+  let base: string;
+  const server = createServer((req, res) => {
+    paths.push(req.url!);
+    if (req.url === "/deploy" && req.headers["approval-proof"] === "fixture") {
+      res.writeHead(200).end("deployed");
+    } else if (req.url === "/status") {
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+        status: "approved", approvalProof: "fixture",
+      }));
+    } else if (req.url === "/wait" || req.url === "/deploy") {
+      res.writeHead(428, { "Content-Type": "application/json" }).end(JSON.stringify({
+        error: "approval_required", pollUrl: base + (req.url === "/deploy" ? "/status" : "/poll"),
+      }));
+    } else if (req.url === "/target") {
+      res.writeHead(200).end();
+    } else {
+      res.writeHead(307, { Location: base + "/target" }).end();
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected loopback address");
+  base = `http://127.0.0.1:${address.port}`;
+  try {
+    const agent = client(globalThis.fetch);
+    expect(await (await agent.fetch(base + "/deploy")).text()).toBe("deployed");
+    expect((await agent.fetch(base + "/redirect", { method: "POST", body: "job" })).status).toBe(307);
+    await expect(agent.fetch(base + "/wait")).rejects.toMatchObject({ code: "approval_poll_failed" });
+    expect(paths).toEqual(["/deploy", "/status", "/deploy", "/redirect", "/wait", "/poll"]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
 });
 
 it.each(["rejected", "expired"])("distinguishes %s", async (status) => {
@@ -189,4 +304,46 @@ it.each(["callback", "poll"])("times out a blocked %s without replay", async (ph
   await vi.advanceTimersByTimeAsync(0);
   expect(count).toBe(phase === "callback" ? 1 : 2);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(["approval_timeout", "approval_expired"])("rechecks %s when replay signing finishes", async (code) => {
+  vi.useFakeTimers();
+  const start = Date.now();
+  let signatures = 0;
+  vi.spyOn(crypto.subtle, "sign").mockImplementation(async () => {
+    if (++signatures === 3) vi.setSystemTime(start + 200);
+    return new ArrayBuffer(64);
+  });
+  const send = vi.fn(async (input) => input === pollUrl ? Response.json(approved()) : Response.json({
+    ...await required().json(), expiresAt: (start + (code === "approval_expired" ? 100 : 1000)) / 1000,
+  }, { status: 428 }));
+  const approvalTimeoutMs = code === "approval_timeout" ? 100 : 1000;
+  await expect(client(send).fetch(url, { approvalTimeoutMs })).rejects.toMatchObject({ code });
+  expect(signatures).toBe(3);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it.each(["approval", "overall"])("keeps only the overall deadline once replay starts (%s)", async (deadline) => {
+  vi.useFakeTimers();
+  const dispatched = barrier();
+  const finish = barrier();
+  let calls = 0;
+  const agent = client(async () => {
+    if (++calls === 1) return required();
+    if (calls === 2) return Response.json(approved());
+    dispatched.open();
+    await finish.ready;
+    return new Response("deployed");
+  });
+  const result = agent.fetch(url, {
+    approvalTimeoutMs: 100, timeoutMs: deadline === "overall" ? 200 : 1000,
+  });
+  const check = deadline === "overall"
+    ? expect(result).rejects.toMatchObject({ code: "request_timeout" })
+    : expect(result.then((response) => response.text())).resolves.toBe("deployed");
+  await dispatched.ready;
+  await vi.advanceTimersByTimeAsync(250);
+  finish.open();
+  await check;
+  expect(calls).toBe(3);
 });

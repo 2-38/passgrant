@@ -86,7 +86,25 @@ async def deploy(client: AsyncPassgrantAgentClient, url, keep_waiting):
 
 ## HTTP 428 を受け取ったとき
 
-両 SDK とも通知と承認待ちの制限時間は既定で 5 分です。
-`PassgrantError.code` で時間切れ（`approval_timeout`）、拒否（`approval_rejected`）、承認の期限切れ（`approval_expired`）を区別できます。
-承認後は同じ本文と有効な冪等性キーを使い、DPoP を作り直して一度だけ再送します。
-自分で 428 を処理する場合は `autoWaitForApproval: false` または `auto_wait_for_approval=False` を指定してください。
+TypeScript と Python のクライアントおよび Rust の `passgrant request` は既定で最大 5 分間承認を待ちます。
+再送を通信処理に渡す直前まで、待機時間と応答の `expiresAt` を確認します。
+ポーリングの応答や再送の署名が期限に間に合わなければ再送しません。非同期 Python では通信スレッドの実行待ちにも同じ期限が適用されます。
+送信開始後は通信自体のタイムアウトと、設定したリクエスト全体のタイムアウトが適用されます。
+SDK では `PassgrantError.code` で待機時間切れ（`approval_timeout`）、拒否（`approval_rejected`）、承認の期限切れ（`approval_expired`）を区別できます。
+不正な期限が返ると処理を止めます。再送には空でない文字列の承認証明が必要です。
+Rust CLI の 428 応答にはプロトコルで定めた必須項目がすべて必要です。
+
+承認後は初回と同じ HTTP メソッド、本文、アプリケーションのヘッダー、`Idempotency-Key` を使います。
+新しい DPoP と `Approval-Proof` を付けて、最大 1 回再送します。
+専用オプションで指定したキーが優先です。オプションを省略すると、ヘッダーのキーを使います。両方を省略するとクライアントがキーを生成します。ヘッダー名の大文字と小文字は区別しません。
+428 応答にキーがなければ初回のキーを使います。異なるキーが返った場合は、承認状況を問い合わせる前に処理を止めます。
+
+## 承認状況の URL とリダイレクト
+
+自動ポーリングと SSE には初回の API と同じオリジンの絶対 HTTP(S) URL が必要です。
+クライアントはスキーム、正規化したホスト名、既定値を含むポートを照合し、認証情報を含む URL を拒否します。
+人が開く承認画面の `approvalUrl` には別のオリジンを使えます。
+
+- 署名付きリクエストはリダイレクトを追いません。API がリダイレクトする構成では、クライアントに最終 URL を設定し、承認状況の URL にも直接アクセスできるようにしてください。ブラウザーの Fetch ではリダイレクトが opaque レスポンスとして返ることがあります。
+- 別オリジンの承認状況エンドポイントを複数の API で共用している場合は、各 API と同じオリジンで提供するか、プロキシを設けてください。アプリケーションで宛先を検証して 428 を処理する場合は、`autoWaitForApproval: false`、`auto_wait_for_approval=False`、または `passgrant request --no-wait` を指定します。
+- 独自のトランスポートを使う場合は、途中のどの層でもリダイレクトを追わず、署名対象の URL、HTTP メソッド、本文、ヘッダーをそのまま送信してください。中断に対応する場合は、その通知を通信処理まで伝えてください。TypeScript の独自 Fetch では `redirect: "manual"` と渡された `signal` の両方に従ってください。Python は署名付きリクエストに専用の urllib オープナーを使います。
