@@ -385,6 +385,28 @@ describe("WebAuthn ES256 & EdDSA real cryptographic verification", () => {
       }),
     ).rejects.toMatchObject({ name: "PassgrantError", code: "invalid_client_data", status: 400 });
 
+    // Null/undefined/non-object registration or assertion must throw structured PassgrantError (never raw TypeError)
+    for (const badPayload of [null, undefined, [], "bad"]) {
+      await expect(
+        verifyWebAuthnRegistration({
+          registration: badPayload as unknown as Parameters<typeof verifyWebAuthnRegistration>[0]["registration"],
+          expectedChallenge: challenge,
+          expectedRpId: rpId,
+          expectedOrigins: [origin],
+        }),
+      ).rejects.toMatchObject({ name: "PassgrantError", code: "invalid_client_data", status: 400 });
+
+      await expect(
+        verifyWebAuthnAssertion({
+          assertion: badPayload as unknown as Parameters<typeof verifyWebAuthnAssertion>[0]["assertion"],
+          credential: cred,
+          expectedChallenge: challenge,
+          expectedRpId: rpId,
+          expectedOrigins: [origin],
+        }),
+      ).rejects.toMatchObject({ name: "PassgrantError", code: "invalid_client_data", status: 400 });
+    }
+
     // End-to-end PassgrantServer check: malformed base64url on /mandates/:id/revoke returns HTTP 400, not HTTP 500
     const store = new MemoryStore();
     await store.saveCredential(cred);

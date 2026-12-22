@@ -265,6 +265,13 @@ export async function verifyWebAuthnRegistration(params: {
   expectedOrigins: string[];
   requireUserVerification?: boolean;
 }): Promise<VerifiedRegistration> {
+  if (
+    !params.registration ||
+    typeof params.registration !== "object" ||
+    Array.isArray(params.registration)
+  ) {
+    throw new PassgrantError("invalid_client_data", "Invalid WebAuthn registration payload", 400);
+  }
   const requireUv = params.requireUserVerification ?? true;
   const clientDataBytes = decodeWebAuthnBase64Url(
     params.registration.clientDataJSON,
@@ -369,6 +376,13 @@ export async function verifyWebAuthnAssertion(params: {
   expectedRpId: string;
   expectedOrigins: string[];
 }): Promise<VerifiedAssertion> {
+  if (
+    !params.assertion ||
+    typeof params.assertion !== "object" ||
+    Array.isArray(params.assertion)
+  ) {
+    throw new PassgrantError("invalid_client_data", "Invalid WebAuthn assertion payload", 400);
+  }
   if (params.assertion.credentialId !== params.credential.credentialId) {
     throw new PassgrantError("credential_mismatch", "Credential ID mismatch", 403);
   }
