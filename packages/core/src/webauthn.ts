@@ -50,6 +50,22 @@ interface ParsedClientData {
   crossOrigin?: boolean;
 }
 
+function decodeWebAuthnBase64Url(
+  input: unknown,
+  code: string,
+  message: string,
+  status: number,
+): Uint8Array {
+  if (typeof input !== "string" || input.length === 0) {
+    throw new PassgrantError(code, message, status);
+  }
+  try {
+    return base64UrlDecode(input);
+  } catch {
+    throw new PassgrantError(code, message, status);
+  }
+}
+
 function parseClientDataJson(clientDataBytes: Uint8Array): ParsedClientData {
   let parsed: unknown;
   try {
@@ -57,7 +73,7 @@ function parseClientDataJson(clientDataBytes: Uint8Array): ParsedClientData {
   } catch {
     throw new PassgrantError("invalid_client_data", "Malformed WebAuthn clientDataJSON", 400);
   }
-  if (!parsed || typeof parsed !== "object") {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new PassgrantError("invalid_client_data", "clientDataJSON must be an object", 400);
   }
   const obj = parsed as Record<string, unknown>;
@@ -154,9 +170,15 @@ export function derToP1363(der: Uint8Array, componentLength = 32): Uint8Array {
     if (lenBytes === 0 || lenBytes > 2 || offset + lenBytes > der.length) {
       throw new PassgrantError("invalid_signature", "Invalid DER sequence length", 403);
     }
+    if (der[offset] === 0x00) {
+      throw new PassgrantError("invalid_signature", "Non-canonical DER sequence length", 403);
+    }
     seqLen = 0;
     for (let i = 0; i < lenBytes; i++) {
       seqLen = (seqLen << 8) | der[offset++]!;
+    }
+    if (seqLen < 128) {
+      throw new PassgrantError("invalid_signature", "Non-canonical DER long-form length", 403);
     }
   }
   if (offset + seqLen !== der.length) {
@@ -170,13 +192,26 @@ export function derToP1363(der: Uint8Array, componentLength = 32): Uint8Array {
     if (offset >= der.length) {
       throw new PassgrantError("invalid_signature", "Truncated DER INTEGER length", 403);
     }
-    const len = der[offset++]!;
+    const rawLen = der[offset++]!;
+    if ((rawLen & 0x80) !== 0) {
+      throw new PassgrantError("invalid_signature", "Unsupported multi-byte DER INTEGER length", 403);
+    }
+    const len = rawLen;
     if (len === 0 || offset + len > der.length) {
       throw new PassgrantError("invalid_signature", "Invalid DER INTEGER length", 403);
     }
     let slice = der.subarray(offset, offset + len);
     offset += len;
 
+    // Strict DER: ECDSA r and s are non-negative unsigned integers;
+    // a high bit without leading 0x00 denotes a negative ASN.1 INTEGER.
+    if ((slice[0]! & 0x80) !== 0) {
+      throw new PassgrantError(
+        "invalid_signature",
+        "Negative DER INTEGER not permitted in ECDSA signature",
+        403,
+      );
+    }
     // Strip single leading zero padding byte used for positive sign bit
     if (slice.length > 1 && slice[0] === 0x00) {
       if ((slice[1]! & 0x80) === 0) {
@@ -231,7 +266,12 @@ export async function verifyWebAuthnRegistration(params: {
   requireUserVerification?: boolean;
 }): Promise<VerifiedRegistration> {
   const requireUv = params.requireUserVerification ?? true;
-  const clientDataBytes = base64UrlDecode(params.registration.clientDataJSON);
+  const clientDataBytes = decodeWebAuthnBase64Url(
+    params.registration.clientDataJSON,
+    "invalid_client_data",
+    "Invalid base64url in WebAuthn clientDataJSON",
+    400,
+  );
   const clientData = parseClientDataJson(clientDataBytes);
 
   if (clientData.type !== "webauthn.create") {
@@ -244,8 +284,18 @@ export async function verifyWebAuthnRegistration(params: {
     throw new PassgrantError("origin_mismatch", `Origin ${clientData.origin} not allowed`, 403);
   }
 
-  const attestationBytes = base64UrlDecode(params.registration.attestationObject);
-  const attObj = decodeCborExact(attestationBytes);
+  const attestationBytes = decodeWebAuthnBase64Url(
+    params.registration.attestationObject,
+    "invalid_attestation",
+    "Invalid base64url in WebAuthn attestationObject",
+    400,
+  );
+  let attObj: unknown;
+  try {
+    attObj = decodeCborExact(attestationBytes);
+  } catch {
+    throw new PassgrantError("invalid_attestation", "Malformed CBOR in attestationObject", 400);
+  }
   if (!(attObj instanceof Map)) {
     throw new PassgrantError("invalid_attestation", "attestationObject must be a CBOR map", 400);
   }
@@ -285,14 +335,23 @@ export async function verifyWebAuthnRegistration(params: {
   }
 
   const coseSlice = authData.subarray(credIdEnd);
-  const { value: coseVal } = decodeCbor(coseSlice);
+  let coseVal: unknown;
+  try {
+    ({ value: coseVal } = decodeCbor(coseSlice));
+  } catch {
+    throw new PassgrantError("invalid_cose_key", "Malformed CBOR in COSE public key", 400);
+  }
   if (!(coseVal instanceof Map)) {
     throw new PassgrantError("invalid_cose_key", "COSE public key must be a CBOR map", 400);
   }
   const { alg, publicKeyJwk } = coseMapToPublicJwk(coseVal);
 
   // Verify the key imports cleanly in Web Crypto
-  await importPublicJwk(publicKeyJwk);
+  try {
+    await importPublicJwk(publicKeyJwk);
+  } catch {
+    throw new PassgrantError("invalid_cose_key", "Invalid COSE public key", 400);
+  }
 
   return {
     credentialId: parsedCredId,
@@ -317,7 +376,12 @@ export async function verifyWebAuthnAssertion(params: {
     throw new PassgrantError("rpid_mismatch", "Credential rpId mismatch", 403);
   }
 
-  const clientDataBytes = base64UrlDecode(params.assertion.clientDataJSON);
+  const clientDataBytes = decodeWebAuthnBase64Url(
+    params.assertion.clientDataJSON,
+    "invalid_client_data",
+    "Invalid base64url in WebAuthn clientDataJSON",
+    400,
+  );
   const clientData = parseClientDataJson(clientDataBytes);
 
   if (clientData.type !== "webauthn.get") {
@@ -330,7 +394,12 @@ export async function verifyWebAuthnAssertion(params: {
     throw new PassgrantError("origin_mismatch", `Origin ${clientData.origin} not allowed`, 403);
   }
 
-  const authData = base64UrlDecode(params.assertion.authenticatorData);
+  const authData = decodeWebAuthnBase64Url(
+    params.assertion.authenticatorData,
+    "invalid_auth_data",
+    "Invalid base64url in WebAuthn authenticatorData",
+    400,
+  );
   const { rpIdHash, flags, signCount } = parseAuthDataHeader(authData);
 
   const expectedRpIdHash = await sha256(params.expectedRpId);
@@ -360,9 +429,20 @@ export async function verifyWebAuthnAssertion(params: {
 
   const clientDataHash = await sha256(clientDataBytes);
   const signedData = concatBytes(authData, clientDataHash);
-  const rawSig = base64UrlDecode(params.assertion.signature);
+  const rawSig = decodeWebAuthnBase64Url(
+    params.assertion.signature,
+    "invalid_signature",
+    "Invalid base64url in WebAuthn signature",
+    403,
+  );
 
-  const { key, algorithm } = await importPublicJwk(params.credential.publicKeyJwk);
+  let key: CryptoKey;
+  let algorithm: "Ed25519" | "ES256";
+  try {
+    ({ key, algorithm } = await importPublicJwk(params.credential.publicKeyJwk));
+  } catch {
+    throw new PassgrantError("invalid_public_jwk", "Invalid stored credential public key", 400);
+  }
   let valid = false;
 
   if (params.credential.alg === -7 && algorithm === "ES256") {
