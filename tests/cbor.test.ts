@@ -35,6 +35,31 @@ describe("CBOR map key uniqueness (RFC 8949 section 5.6)", () => {
     expect((map as Map<unknown, unknown>).size).toBe(4);
   });
 
+  it("does not reject distinct keys that the decoder maps to the same JS value", () => {
+    // {null: 1, undefined: 2}  (simple values 22 and 23 both decode to null)
+    expect((decodeCborExact(new Uint8Array([0xa2, 0xf6, 0x01, 0xf7, 0x02])) as Map<unknown, unknown>).size).toBe(1);
+    // {"a": 1, "\uFEFFa": 2}  (TextDecoder strips a leading BOM)
+    expect(
+      (decodeCborExact(new Uint8Array([0xa2, 0x61, 0x61, 0x01, 0x64, 0xef, 0xbb, 0xbf, 0x61, 0x02])) as Map<unknown, unknown>)
+        .size,
+    ).toBe(1);
+    // {1(h'01'): 1, 2(h'01'): 2}  (semantic tag numbers are discarded)
+    expect(
+      (decodeCborExact(new Uint8Array([0xa2, 0xc1, 0x41, 0x01, 0x01, 0xc2, 0x41, 0x01, 0x02])) as Map<unknown, unknown>)
+        .size,
+    ).toBe(2);
+  });
+
+  it("still rejects byte-identical duplicates of null, tagged and array keys", () => {
+    expect(() => decodeCborExact(new Uint8Array([0xa2, 0xf6, 0x01, 0xf6, 0x02]))).toThrow(/Duplicate CBOR map key/);
+    expect(() =>
+      decodeCborExact(new Uint8Array([0xa2, 0xc1, 0x41, 0x01, 0x01, 0xc1, 0x41, 0x01, 0x02])),
+    ).toThrow(/Duplicate CBOR map key/);
+    expect(() => decodeCborExact(new Uint8Array([0xa2, 0x81, 0x01, 0x01, 0x81, 0x01, 0x02]))).toThrow(
+      /Duplicate CBOR map key/,
+    );
+  });
+
   it("rejects a WebAuthn attestationObject carrying a duplicated map key with a structured error", async () => {
     const rpId = "passgrant.example";
     const origin = "https://passgrant.example";

@@ -30,18 +30,15 @@ export function decodeCborExact(data: Uint8Array): CborValue {
   return value;
 }
 
-function mapKeyIdentity(key: CborValue): string | undefined {
-  if (key instanceof Uint8Array) {
-    let hex = "";
-    for (const byte of key) hex += byte.toString(16).padStart(2, "0");
-    return `bytes:${hex}`;
-  }
-  if (typeof key === "string") return `text:${key}`;
-  if (typeof key === "number") return `int:${key}`;
-  if (typeof key === "bigint") return `int:${key}`;
-  if (typeof key === "boolean") return `bool:${key}`;
-  if (key === null) return "null";
-  return undefined; // array / map keys are not used by WebAuthn and keep identity semantics
+/**
+ * Identity of a decoded map key = its exact encoded bytes. The decoder is lossy for some values (null/undefined
+ * both become null, semantic tags and a leading U+FEFF are dropped), so comparing decoded values would reject
+ * maps whose keys are actually distinct. Byte-identical encodings are always the same CBOR data item.
+ */
+function encodedKeyIdentity(data: Uint8Array, start: number, end: number): string {
+  let hex = "";
+  for (let i = start; i < end; i++) hex += data[i]!.toString(16).padStart(2, "0");
+  return hex;
 }
 
 function decodeItem(data: Uint8Array, offset: number, depth: number): { value: CborValue; offset: number } {
@@ -137,15 +134,14 @@ function decodeItem(data: Uint8Array, offset: number, depth: number): { value: C
       const map = new Map<CborValue, CborValue>();
       const seenKeys = new Set<string>();
       for (let i = 0; i < len; i++) {
+        const keyStart = pos;
         const k = decodeItem(data, pos, depth + 1);
         pos = k.offset;
         // RFC 8949 §5.6: a map with duplicate keys is not valid. Reject it instead of letting the last
         // value silently win, so authenticator data cannot carry two conflicting COSE parameters.
-        const identity = mapKeyIdentity(k.value);
-        if (identity !== undefined) {
-          if (seenKeys.has(identity)) throw new Error("Duplicate CBOR map key");
-          seenKeys.add(identity);
-        }
+        const identity = encodedKeyIdentity(data, keyStart, pos);
+        if (seenKeys.has(identity)) throw new Error("Duplicate CBOR map key");
+        seenKeys.add(identity);
         const v = decodeItem(data, pos, depth + 1);
         pos = v.offset;
         map.set(k.value, v.value);
