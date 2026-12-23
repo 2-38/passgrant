@@ -15,8 +15,10 @@ export type CborValue =
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
+export const MAX_CBOR_DEPTH = 32;
+
 export function decodeCbor(data: Uint8Array): { value: CborValue; bytesRead: number } {
-  const result = decodeItem(data, 0);
+  const result = decodeItem(data, 0, 0);
   return { value: result.value, bytesRead: result.offset };
 }
 
@@ -28,7 +30,10 @@ export function decodeCborExact(data: Uint8Array): CborValue {
   return value;
 }
 
-function decodeItem(data: Uint8Array, offset: number): { value: CborValue; offset: number } {
+function decodeItem(data: Uint8Array, offset: number, depth: number): { value: CborValue; offset: number } {
+  if (depth > MAX_CBOR_DEPTH) {
+    throw new Error(`CBOR nesting depth exceeds limit (${MAX_CBOR_DEPTH})`);
+  }
   if (offset >= data.length) {
     throw new Error("Unexpected end of CBOR input");
   }
@@ -102,9 +107,10 @@ function decodeItem(data: Uint8Array, offset: number): { value: CborValue; offse
     case 4: {
       // Array
       const len = readLength();
+      if (len > data.length - pos) throw new Error("Truncated CBOR array");
       const arr: CborValue[] = [];
       for (let i = 0; i < len; i++) {
-        const item = decodeItem(data, pos);
+        const item = decodeItem(data, pos, depth + 1);
         arr.push(item.value);
         pos = item.offset;
       }
@@ -113,11 +119,12 @@ function decodeItem(data: Uint8Array, offset: number): { value: CborValue; offse
     case 5: {
       // Map
       const len = readLength();
+      if (len > Math.floor((data.length - pos) / 2)) throw new Error("Truncated CBOR map");
       const map = new Map<CborValue, CborValue>();
       for (let i = 0; i < len; i++) {
-        const k = decodeItem(data, pos);
+        const k = decodeItem(data, pos, depth + 1);
         pos = k.offset;
-        const v = decodeItem(data, pos);
+        const v = decodeItem(data, pos, depth + 1);
         pos = v.offset;
         map.set(k.value, v.value);
       }
@@ -126,7 +133,7 @@ function decodeItem(data: Uint8Array, offset: number): { value: CborValue; offse
     case 6: {
       // Semantic tag (skip tag number, decode wrapped item)
       readLength();
-      return decodeItem(data, pos);
+      return decodeItem(data, pos, depth + 1);
     }
     case 7: {
       if (additional === 20) return { value: false, offset: pos };
